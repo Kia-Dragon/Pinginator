@@ -1,98 +1,306 @@
 # Pinginator
 Bulk Ping checker and reporting
 
-Pinginator pings a list of IP addresses and hostnames **one at a time**, with an adjustable delay between pings so the network is never flooded, and produces a report of what is and isn't accessible.
+Pinginator is a Windows desktop tool for checking which devices on a network answer a ping. Give it a list of IP addresses or hostnames, typed in, from a text/CSV file, or straight from an Excel IP map. It pings them **one at a time**, waiting an adjustable delay between each one so it never floods the network. When it finishes, you get a clear report of what is and isn't accessible. It can also color-code the IP cells in your Excel IP map to match.
 
-## Getting it
+---
+
+## Contents
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Using Pinginator](#using-pinginator)
+- [Working with Excel IP map workbooks](#working-with-excel-ip-map-workbooks)
+- [How a target is checked](#how-a-target-is-checked)
+- [How long will a scan take?](#how-long-will-a-scan-take)
+- [Reports](#reports)
+- [Troubleshooting](#troubleshooting)
+- [For developers](#for-developers)
+- [License](#license)
+
+---
+
+## Features
+- **Gentle on the network:** strictly one ping at a time, with a delay between pings (default **10 seconds**, adjustable even mid-scan).
+- **IP addresses and hostnames:** IPv4, IPv6 and DNS names; typos are caught before the scan starts.
+- **One automatic retry:** a device is only marked *Not Accessible* if it fails twice.
+- **Optional looping:** repeat the whole list up to a set number of times (default 5) to catch devices that drop in and out.
+- **Pause, resume and stop** at any time. Stop is immediate, even in the middle of a delay.
+- **Reports** in Excel (`.xlsx`, default), CSV, HTML or plain text, exportable at any point.
+- **Excel IP map support:** load targets from selected sheets of an IP map workbook and, if you choose, update the IP cells' green/yellow colors to match the results without disturbing anything else in the file.
+
+---
+
+## Quick start
+
+### 1. Install Python (one time)
+Install **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/windows/).
+On the first installer screen, tick **"Add python.exe to PATH"**.
+
+### 2. Get Pinginator
+Either clone it:
 ```
 git clone https://github.com/Kia-Dragon/Pinginator.git
-cd Pinginator
+```
+or click **Code → Download ZIP** on this page and unzip it somewhere such as `C:\Dev\Pinginator`.
+
+### 3. Install the one dependency (one time)
+Open a terminal in the Pinginator folder and run:
+```
 python -m pip install -r requirements.txt
 ```
+This installs `openpyxl`, which is used for Excel files. Everything else ships with Python.
 
-## Requirements
-- Windows with Python 3.10 or newer (Tkinter is included with Python)
-- `openpyxl`, needed only for `.xlsx` reports:
-  ```
-  python -m pip install -r requirements.txt
-  ```
+### 4. Run it
+Double-click **`run_pinginator.bat`**, or from a terminal in the folder run:
+```
+python -m pinginator
+```
 
-## Running
-- Double-click **`run_pinginator.bat`**, or
-- From this folder: `python -m pinginator`
+> **Try it out:** click **Load File…**, open `samples\example_targets.txt`, set the delay to 1 second and click **Start**. You should see two targets succeed (green), one time out and one fail its DNS lookup (red).
 
-## Using it
-1. Enter targets in the **Targets** box, one per line, or use **Load File…** (`.txt`; a `.csv` where the first column holds the targets, with any header row skipped automatically; or an Excel IP map, see below).
-   - IP addresses (IPv4/IPv6) and hostnames are both accepted.
-   - Text after `#` is a comment. Duplicates are removed.
-   - Invalid entries (typos, spaces, CIDR ranges, ports) are listed before the scan starts, so you can fix them or skip them.
-2. Settings:
-   - **Delay between pings**: default **10 s**, range 0–3600. It **can be changed during a scan** and takes effect immediately.
-   - **Ping timeout**: how long each ping waits for a reply (default 1000 ms).
-   - **Loop continuously** + **Max loops**: default 5, range 1–9999. Unticked = single pass. The delay also applies between loops.
-3. **Start / Pause / Stop.** Stop takes effect immediately, even in the middle of a delay.
-4. Choose a format (**XLSX** by default, or CSV, HTML, TXT) and click **Export Report…**. You can export at any time, including mid-scan or after a Stop.
+---
 
-## Excel IP map workbooks
-**Load targets from a workbook.** Use **Load File…** and pick an `.xlsx` file. A sheet picker shows each sheet with its IP count; tick the sheets you want. The IPs load into the Targets box grouped by sheet, each with its cell and description as a comment, e.g. `10.72.40.57  # A5 CRAH 1`.
-- IP columns are found from a header within the first 15 rows that contains "IP" as a word ("PLC IP Address", "Field Server IP", "Main IP", "IP Address"). Only cells below that header holding just an IP address are used, so titles, notes and legends are ignored.
+## Using Pinginator
 
-**Update the workbook's colors (optional, never automatic).** After a scan, click **Update Workbook Colors…** and choose the workbook. A preview lists every cell that will change, sheet by sheet. Nothing is written until you click **Apply**.
+```
+┌─ Pinginator ─────────────────────────────────────────────────────────────┐
+│ Targets: IP addresses or hostnames      │ Settings                       │
+│ ┌──────────────────────────────────────┐│  Delay between pings: [10 ] s  │
+│ │ 192.168.1.10     # PLC 1             ││  Ping timeout:      [1000] ms  │
+│ │ 192.168.1.11     # PLC 2             ││  ☐ Loop continuously           │
+│ │ hmi-01.local                         ││     Max loops:      [ 5  ]     │
+│ └──────────────────────────────────────┘│                                │
+│ [Load File…] [Clear]                    │ [▶ Start] [⏸ Pause] [■ Stop]   │
+├─ Results ────────────────────────────────────────────────────────────────┤
+│ # │ Loop │ Target       │ Resolved IP  │ Status    │ Attempts │ ms │ Time │
+│ 1 │ 1    │ 192.168.1.10 │ 192.168.1.10 │ Reachable │ 1        │ 3  │ …    │
+│ 2 │ 1    │ 192.168.1.11 │ 192.168.1.11 │ Timed Out │ 2        │ —  │ …    │
+├──────────────────────────────────────────────────────────────────────────┤
+│ [████░░░░] Loop 1 / 1 · Target 2 / 3 · Next ping in 7 s                  │
+│ ✔ Accessible: 1   ✖ Not accessible: 1   ~ Intermittent: 0                │
+│      Format: [XLSX ▾] [Export Report…] [Update Workbook Colors…] [Clear] │
+└──────────────────────────────────────────────────────────────────────────┘
+```
 
-| Scan result | IP cell color |
+### 1. Enter the targets
+Type or paste into the **Targets** box, **one per line**, or click **Load File…**:
+
+| Source | How it's read |
 |---|---|
-| Accessible (incl. passed on retry) | 🟩 Green: "Pings correctly" |
+| Typed / pasted | One target per line |
+| `.txt` file | One target per line |
+| `.csv` file | First non-empty column of each row; a header row such as "IP Address" is skipped automatically |
+| `.xlsx` workbook | IP columns from the sheets you pick; see [Excel IP map workbooks](#working-with-excel-ip-map-workbooks) |
+
+Rules:
+- Anything after `#` is a comment, handy for labels: `192.168.1.10  # Boiler PLC`.
+- Blank lines are ignored and **duplicates are removed** automatically.
+- Entries that can't be pinged, such as `10.0.0.256`, `my host`, ranges like `10.0.0.0/24`, or ports like `10.0.0.1:80`, are listed when you press **Start**. You can fix them, or skip them and continue.
+
+### 2. Choose the settings
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| **Delay between pings** | 10 s | 0–3600 s | Wait between one ping and the next, and between loops. **Can be changed during a scan**; the countdown updates immediately. |
+| **Ping timeout** | 1000 ms | 100–60000 ms | How long each ping waits for a reply. |
+| **Loop continuously** | Off | — | Off = one pass through the list. On = repeat the list. |
+| **Max loops** | 5 | 1–9999 | Number of passes when looping is on. |
+
+Pinginator remembers your settings for next time.
+
+### 3. Run the scan
+- **▶ Start** begins at the top of the list.
+- **⏸ Pause** pauses after the current ping finishes, and **▶ Resume** carries on. The delay countdown freezes while paused.
+- **■ Stop** ends the scan immediately. Everything collected so far is kept.
+
+The status bar shows where you are, for example `Loop 2 / 5 · Target 14 / 40 · Next ping in 7 s`. Results appear in the table as they come in:
+
+| Row color | Meaning |
+|---|---|
+| 🟩 Green | Replied on the first try |
+| 🟨 Yellow | Replied, but only on the retry: worth keeping an eye on |
+| 🟥 Red | No reply after the retry, or the hostname couldn't be resolved |
+
+Click a column heading to sort the table.
+
+### 4. Export a report
+Pick a format (**XLSX** is the default) and click **Export Report…**. You can export mid-scan, after a Stop, or at the end. Reports are saved to the `reports\` folder unless you choose somewhere else. See [Reports](#reports).
+
+---
+
+## Working with Excel IP map workbooks
+
+Pinginator understands IP map workbooks laid out like this: one sheet per equipment type or area, with a header row naming the IP column(s) and a color legend.
+
+```
+   A                 B              C            ...   M        N
+1  Site IP Map
+3  DATA HALL 1 - VLAN 40
+4  PLC IP Address    Description    PLC Name           (legend)
+5  10.0.40.21        Chiller 1      CH-1-PLC           [green]  Pings correctly
+6  10.0.40.22        Chiller 2      CH-2-PLC           [yellow] Ping not conducted successfully
+7  10.0.40.23        Chiller 3      CH-3-PLC           [white]  Not tested yet
+```
+
+- **IP columns** are found from a header within the first 15 rows that contains **"IP"** as a word, for example "PLC IP Address", "Field Server IP", "Main IP" or "IP Address". A sheet can have several IP columns, such as side-by-side blocks for different areas.
+- Only cells **below the header that contain just an IP address** are used, so titles, notes and the legend are ignored.
+- The **legend** is found from its text. The colored cell immediately to the left of "Pings correctly" defines green, and the one left of "Ping not conducted successfully" defines yellow.
+
+### Load targets from a workbook
+1. Click **Load File…** and choose the `.xlsx` file.
+2. A sheet picker lists every sheet with its IP count. Tick the sheets you want.
+3. The IPs load into the Targets box, grouped by sheet, each labeled with its cell and description:
+   ```
+   # === Chillers ===
+   10.0.40.21       # A5 Chiller 1
+   10.0.40.22       # A6 Chiller 2
+   ```
+
+### Update the workbook's colors (optional)
+Colors are **never changed automatically**. After a scan:
+
+1. Click **Update Workbook Colors…** and choose the workbook. It defaults to the one you loaded from.
+2. A **preview** shows exactly what will change, sheet by sheet (for example *Chillers: 3 yellow → green, 1 green → yellow*), plus a list of every affected cell.
+3. Choose how to save, then click **Apply**, or **Cancel** to leave everything as it was.
+
+**Color rules:**
+
+| Scan result | IP cell becomes |
+|---|---|
+| Accessible on every check (including passed on retry) | 🟩 Green: "Pings correctly" |
 | Not Accessible | 🟨 Yellow: "Ping not conducted successfully" |
-| Intermittent (looping) | 🟨 Yellow |
-| In the workbook but not pinged in this run | Left exactly as it is |
+| Intermittent (answered on some loops, not others) | 🟨 Yellow |
+| In the workbook but **not pinged in this run** | **Left exactly as it is** |
 
-- Green and yellow are taken from the workbook's own legend swatches, so they match exactly. If a workbook has no legend, standard green/yellow are used.
-- Only the IP cells' fill changes. Fonts, borders, values, comments, printer settings and everything else in the file are preserved; the new file is verified before it is put in place.
-- **Save** choice each time: a **new copy** (default, `<name>_pinged_<date>.xlsx`) or **overwrite the original** (a `<name>.bak.xlsx` backup is saved first).
-- If the workbook is open in Excel, Pinginator asks you to close it first.
+That last rule means you can test one sheet today and another tomorrow without wiping earlier results.
 
-## How results are decided
-- Each target is resolved (hostnames via DNS) and pinged once. If there is no reply, Pinginator waits 2 s and **retries once**. It is marked *Not Accessible* only if both attempts fail.
-- The **Attempts** column shows 1 or 2 (0 = DNS lookup failed, so no ping was sent). Successful replies that needed the retry are highlighted yellow.
-- Success means a real echo reply. Windows `ping.exe` sometimes returns "success" for *Destination host unreachable*; Pinginator correctly treats that as a failure.
-- Report categories (per target):
-  - **Accessible**: replied every time it was checked
-  - **Intermittent**: replied some of the time (only possible when looping)
-  - **Not Accessible**: never replied
+**Saving.** You choose each time:
+- **Save as a new copy** (the default): `<workbook name>_pinged_<date>.xlsx` in the same folder, or any name and location you pick.
+- **Overwrite the original:** a backup `<workbook name>.bak.xlsx` is saved first. An existing backup is never overwritten; a timestamped name is used instead.
+
+**What's protected.** Only the fill color of the affected IP cells changes. Values, fonts, borders, cell comments, column widths, printer settings and the rest of the file are left untouched. The green and yellow are copied from the workbook's own legend, so they match exactly; a workbook without a legend gets standard green and yellow. Before the file is put in place, Pinginator re-opens the result and checks it. It won't write if:
+- the workbook is open in Excel (close it first),
+- the workbook changed since the preview was made (open the preview again), or
+- any check fails. In that case the original stays as it was.
+
+> Matching is by IP address. If you pinged a device by **hostname**, it won't be matched to a workbook cell.
+
+---
+
+## How a target is checked
+
+```mermaid
+flowchart LR
+    A[Target] --> B{Hostname?}
+    B -- yes --> C[DNS lookup]
+    C -- fails --> X[Not Accessible<br/>DNS Failed, 0 attempts]
+    C -- ok --> D[Ping]
+    B -- no --> D
+    D -- reply --> OK[Reachable<br/>1 attempt]
+    D -- no reply --> E[Wait 2 s, ping again]
+    E -- reply --> OK2[Reachable<br/>2 attempts]
+    E -- no reply --> F[Not Accessible<br/>Timed Out / Unreachable, 2 attempts]
+```
+
+- Pinginator uses Windows' own `ping.exe`, so **no administrator rights are needed**.
+- A target only counts as reachable on a **genuine echo reply**. Windows sometimes reports success for *"Destination host unreachable"* replies sent by a router; Pinginator correctly treats those as failures.
+- When looping, each target ends up in one of three categories:
+  - **Accessible:** replied every time it was checked
+  - **Intermittent:** replied some of the time
+  - **Not Accessible:** never replied
+
+---
+
+## How long will a scan take?
+Most of the time is the delay you choose. Roughly:
+
+```
+total time ≈ (targets × loops − 1) × delay  +  (failed checks × about 4 s)
+```
+
+Each failed check costs about 4 s with the default 1000 ms timeout: the first ping, the 2 s retry wait, then the retry ping.
+
+| Example | Approximate time |
+|---|---|
+| 40 targets, 10 s delay, 1 pass, all reachable | ~6.5 minutes |
+| 40 targets, 10 s delay, 5 loops | ~33 minutes |
+| 300 targets, 10 s delay, 1 pass | ~50 minutes |
+| 300 targets, 2 s delay, 1 pass | ~10 minutes |
+
+The status bar always shows the current position and countdown.
+
+---
 
 ## Reports
+
 | Format | Contents |
 |---|---|
-| XLSX | *Summary*, *Per Target* (color-coded, filterable) and *Raw Log* (every ping) sheets |
-| CSV  | Raw log, one row per ping |
-| HTML | Styled summary, Accessible / Intermittent / Not Accessible sections, collapsible raw log |
-| TXT  | Plain-text summary and lists |
+| **XLSX** (default) | **Summary** sheet (run details, totals, % accessible), **Per Target** sheet (one color-coded, filterable row per target with replies, average/min/max response time and last status) and **Raw Log** sheet (every ping) |
+| **CSV** | Raw log, one row per ping. Opens in Excel. |
+| **HTML** | Styled page with a summary, separate **Not Accessible**, **Intermittent** and **Accessible** sections, and a collapsible raw log |
+| **TXT** | Plain-text summary followed by the lists |
 
-Reports are saved to `reports\` by default. Settings (delay, timeout, loops, format, folders, window size) are remembered in `settings.json`.
+Every report records when the scan ran, whether it completed or was stopped, the delay(s) used, timeout, retries and loop count.
 
-The results table shows the most recent 5,000 rows; reports always include every result.
+The on-screen table shows the most recent 5,000 rows to stay responsive; **reports always include every result.**
 
-## Tests
+---
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Double-clicking `run_pinginator.bat` does nothing | Run `python -m pinginator` in a terminal in the Pinginator folder to see the error. Usually Python isn't on the PATH; reinstall it with "Add python.exe to PATH" ticked. |
+| "XLSX export needs the 'openpyxl' package" | Run `python -m pip install -r requirements.txt`. |
+| Everything comes back *Not Accessible* | Check that your PC is on the right network/VLAN or VPN, and try `ping <address>` in a terminal. Some devices and firewalls block ping entirely. |
+| *DNS Failed* for a hostname | The name doesn't resolve from this PC. Try the IP address instead. |
+| "…appears to be open in Excel" | Close the workbook in Excel and try again. If Excel is already closed, delete the hidden `~$<workbook name>` file in the same folder. |
+| "…has changed since the preview was made" | The file was edited or synced after the preview opened. Click **Update Workbook Colors…** again. |
+| "Permission denied" when saving | The file is open in Excel, or OneDrive/SharePoint is busy syncing it. Close it or wait a moment, then try again. |
+| A workbook IP wasn't recolored | It wasn't pinged in this run, or it was pinged by hostname. The preview lists IPs "not pinged" and "not found in this workbook". |
+
+Pinginator remembers settings in `settings.json` in its folder. Delete that file to return to the defaults.
+
+---
+
+## For developers
+
+### Project layout
+```
+pinginator\
+  __main__.py            Entry point (python -m pinginator)
+  gui.py                 Main Tkinter window
+  dialogs.py             Workbook sheet picker and color-update preview dialogs
+  scanner.py             Background worker: sequential pings, delay, loops, pause/stop
+  pinger.py              One ping + retry + DNS resolution, ping.exe output parsing
+  targets.py             Target list parsing/validation; .txt/.csv loading
+  report.py              XLSX / CSV / HTML / TXT reports
+  workbook_map.py        Finds IP cells and the color legend in an IP map workbook (read only)
+  workbook_colorizer.py  Previews and applies IP cell colors to a workbook
+  settings.py            settings.json load/save
+  models.py              Shared data classes
+tests\                   Unit tests (unittest)
+samples\                 example_targets.txt
+run_pinginator.bat       Double-click launcher (no console window)
+```
+
+### How it works
+- **Threads:** the scan runs on a background thread so the window stays responsive. It sends progress messages through a queue, which the GUI polls every 100 ms; only the GUI thread touches widgets. Delays and the retry wait use an interruptible wait, which is why Stop is instant and why a new delay applies to a countdown already in progress.
+- **Pinging:** `ping.exe -n 1 -w <timeout>` runs once per attempt, and success is decided from the output text rather than the exit code (see above).
+- **Workbook colors:** an `.xlsx` is a zip of XML files. Re-saving the whole workbook through a library would reset comment layouts and drop printer settings, so Pinginator instead:
+  - changes only the style reference of each affected cell,
+  - adds any new cell styles to the end of `styles.xml`, and
+  - copies every other part of the file unchanged.
+
+  The result is written to a temporary file and verified before it replaces anything: same parts, unchanged parts identical, every target cell the right color, and the same number of comments.
+
+### Running the tests
 ```
 python -m unittest discover -s tests -t . -v
 ```
+The tests use generated sample data and workbooks only; they never ping real devices or touch real workbooks.
 
-## Project layout
-```
-pinginator\
-  gui.py       Tkinter window
-  scanner.py   Background worker: sequential pings, delay, loops, pause/stop
-  pinger.py    Ping + retry + DNS resolution (no GUI code)
-  targets.py   Target list parsing and validation
-  report.py    XLSX / CSV / HTML / TXT export
-  workbook_map.py       Find IP cells and the color legend in an IP map workbook (read only)
-  workbook_colorizer.py Preview and apply IP cell colors without disturbing the rest of the file
-  dialogs.py   Sheet picker and color-update preview dialogs
-  settings.py  settings.json load/save
-  models.py    Shared data classes
-tests\         Unit tests
-samples\       example_targets.txt
-```
+---
 
 ## License
 Released under [CC0 1.0 Universal](LICENSE) (public domain dedication).
