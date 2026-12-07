@@ -26,7 +26,7 @@ Pinginator is a Windows desktop tool for checking which devices on a network ans
 - **Optional looping:** repeat the whole list up to a set number of times (default 5) to catch devices that drop in and out.
 - **Pause, resume and stop** at any time. Stop is immediate, even in the middle of a delay.
 - **Reports** in Excel (`.xlsx`, default), CSV, HTML or plain text, exportable at any point.
-- **Excel IP map support:** load targets from selected sheets of an IP map workbook and, if you choose, update the IP cells' green/yellow colors to match the results without disturbing anything else in the file.
+- **Excel IP map support:** load targets from selected sheets of an IP map workbook and, if you choose, update the IP cells' green/yellow/red colors and the legend to match the results without disturbing anything else in the file.
 
 ---
 
@@ -138,14 +138,16 @@ Pinginator understands IP map workbooks laid out like this: one sheet per equipm
 1  Site IP Map
 3  DATA HALL 1 - VLAN 40
 4  PLC IP Address    Description    PLC Name           (legend)
-5  10.0.40.21        Chiller 1      CH-1-PLC           [green]  Pings correctly
-6  10.0.40.22        Chiller 2      CH-2-PLC           [yellow] Ping not conducted successfully
-7  10.0.40.23        Chiller 3      CH-3-PLC           [white]  Not tested yet
+5  10.0.40.21        Chiller 1      CH-1-PLC           [green]  Reachable
+6  10.0.40.22        Chiller 2      CH-2-PLC           [yellow] Intermittent Ping
+7  10.0.40.23        Chiller 3      CH-3-PLC           [red]    Timed Out
+8  10.0.40.24        Chiller 4      CH-4-PLC           [white]  Not tested yet
 ```
 
 - **IP columns** are found from a header within the first 15 rows that contains **"IP"** as a word, for example "PLC IP Address", "Field Server IP", "Main IP" or "IP Address". A sheet can have several IP columns, such as side-by-side blocks for different areas.
 - Only cells **below the header that contain just an IP address** are used, so titles, notes and the legend are ignored.
-- The **legend** is found from its text. The colored cell immediately to the left of "Pings correctly" defines green, and the one left of "Ping not conducted successfully" defines yellow.
+- The **legend** is found from its text. The colored cell immediately to the left of each label defines that color: "Reachable" = green, "Intermittent Ping" = yellow, "Timed Out" = red.
+- **Older legends** ("Pings correctly" / "Ping not conducted successfully", with or without "Not tested yet") are recognized too, and are upgraded the next time you update colors. See [Legend upgrade](#legend-upgrade).
 
 ### Load targets from a workbook
 1. Click **Load File…** and choose the `.xlsx` file.
@@ -162,25 +164,32 @@ Pinginator understands IP map workbooks laid out like this: one sheet per equipm
 Colors are **never changed automatically**. After a scan:
 
 1. Click **Update Workbook Colors…** and choose the workbook. It defaults to the one you loaded from.
-2. A **preview** shows exactly what will change, sheet by sheet (for example *Chillers: 3 yellow → green, 1 green → yellow*), plus a list of every affected cell.
+2. A **preview** shows exactly what will change, sheet by sheet (for example *Chillers: 3 red → green, 1 green → yellow*), plus a list of every affected cell and why it changes.
 3. Choose how to save, then click **Apply**, or **Cancel** to leave everything as it was.
 
 **Color rules:**
 
 | Scan result | IP cell becomes |
 |---|---|
-| Accessible on every check (including passed on retry) | 🟩 Green: "Pings correctly" |
-| Not Accessible | 🟨 Yellow: "Ping not conducted successfully" |
-| Intermittent (answered on some loops, not others) | 🟨 Yellow |
+| Accessible on every check (including passed on retry) | 🟩 Green: "Reachable" |
+| Intermittent (answered on some loops, not others) | 🟨 Yellow: "Intermittent Ping" |
+| Not Accessible | 🟥 Light red: "Timed Out" |
 | In the workbook but **not pinged in this run** | **Left exactly as it is** |
 
 That last rule means you can test one sheet today and another tomorrow without wiping earlier results.
+
+<a id="legend-upgrade"></a>
+**Legend upgrade.** If a sheet still has the older two- or three-row legend, the same update also:
+- rewrites that legend, in place, as four rows: **Reachable** (green), **Intermittent Ping** (yellow), **Timed Out** (light red `FFC7CE`) and **Not tested yet** (no fill), keeping the legend's borders and fonts. A "Not tested yet" row is added where it was missing;
+- turns IP cells that were **yellow under the old legend** ("Ping not conducted successfully") **red**, because that is what they meant. If the same scan pinged one of those IPs, the scan result wins.
+
+You don't need a scan for this: click **Update Workbook Colors…** with no results and the preview offers just the legend upgrade. If any cell where the new legend rows go isn't empty, Pinginator lists those cells and makes no change.
 
 **Saving.** You choose each time:
 - **Save as a new copy** (the default): `<workbook name>_pinged_<date>.xlsx` in the same folder, or any name and location you pick.
 - **Overwrite the original:** a backup `<workbook name>.bak.xlsx` is saved first. An existing backup is never overwritten; a timestamped name is used instead.
 
-**What's protected.** Only the fill color of the affected IP cells changes. Values, fonts, borders, cell comments, column widths, printer settings and the rest of the file are left untouched. The green and yellow are copied from the workbook's own legend, so they match exactly; a workbook without a legend gets standard green and yellow. Before the file is put in place, Pinginator re-opens the result and checks it. It won't write if:
+**What's protected.** Only the fill color of the affected IP cells changes. Values, fonts, borders, cell comments, column widths, printer settings and the rest of the file are left untouched. Apart from that, only legend cells change during a legend upgrade. The colors are copied from the workbook's own legend, so they match exactly; a workbook without a legend gets standard green, yellow and light red. Before the file is put in place, Pinginator re-opens the result and checks it. It won't write if:
 - the workbook is open in Excel (close it first),
 - the workbook changed since the preview was made (open the preview again), or
 - any check fails. In that case the original stays as it was.
@@ -259,6 +268,7 @@ The on-screen table shows the most recent 5,000 rows to stay responsive; **repor
 | "…appears to be open in Excel" | Close the workbook in Excel and try again. If Excel is already closed, delete the hidden `~$<workbook name>` file in the same folder. |
 | "…has changed since the preview was made" | The file was edited or synced after the preview opened. Click **Update Workbook Colors…** again. |
 | "Permission denied" when saving | The file is open in Excel, or OneDrive/SharePoint is busy syncing it. Close it or wait a moment, then try again. |
+| "The legend can't be updated because these cells… aren't empty" | Something is typed in the rows just below the old legend, where the new rows go. Move or clear the listed cells and try again. |
 | A workbook IP wasn't recolored | It wasn't pinged in this run, or it was pinged by hostname. The preview lists IPs "not pinged" and "not found in this workbook". |
 
 Pinginator remembers settings in `settings.json` in its folder. Delete that file to return to the defaults.

@@ -8,19 +8,30 @@ from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
-from openpyxl.styles import Color, Font, PatternFill
+from openpyxl.styles import Border, Color, Font, PatternFill, Side
 
 from pinginator.models import PingResult
-from pinginator.workbook_colorizer import (WorkbookLockedError, WorkbookUpdateError, apply_color_plan,
-                                           plan_color_update, summary_lines)
+from pinginator.workbook_colorizer import (LEGEND, SCAN, WorkbookLockedError, WorkbookUpdateError,
+                                           apply_color_plan, plan_color_update, summary_lines)
 from pinginator.workbook_map import read_workbook_map
 
 GREEN = PatternFill("solid", fgColor=Color(theme=9, tint=0.7999816888943144))
 YELLOW = PatternFill("solid", fgColor="FFFFFF00")
+RED_NEW = PatternFill("solid", fgColor="FFFF9999")
+THIN = Side(style="thin")
+BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+
+GREEN_FILL = ("solid", ("theme", 9, 0.8))
+YELLOW_FILL = ("solid", "FFFFFF00")
+RED_FILL = ("solid", "FFFFC7CE")
+NO_FILL = (None, "00000000")
 
 
-def make_workbook(path: Path, legend: bool = True) -> None:
-    """Mimics the HUT02 IP map layout: title, block headers, row-4 column headers, two blocks, legend in M/N."""
+def make_workbook(path: Path, legend: str | None = "old", not_tested: bool = True) -> None:
+    """Mimics the HUT02 IP map layout: title, block headers, row-4 column headers, two blocks, legend in M/N.
+
+    legend: "old" (Pings correctly / Ping not conducted successfully), "new" (Reachable / ... ), or None.
+    """
     wb = Workbook()
     ws = wb.active
     ws.title = "CRAHs"
@@ -41,12 +52,20 @@ def make_workbook(path: Path, legend: bool = True) -> None:
             ws[f"G{i}"].fill = f2
     ws["G6"].comment = Comment("Confirm the assignment.", "Engineer")
     ws["B5"].comment = Comment("From sheet NCA.01", "Engineer")
-    if legend:
-        ws["M7"].fill = GREEN
-        ws["N7"] = "Pings correctly"
-        ws["M8"].fill = YELLOW
-        ws["N8"] = "Ping not conducted successfully"
-        ws["N9"] = "Not tested yet"
+    if legend == "old":
+        entries = [(GREEN, "Pings correctly"), (YELLOW, "Ping not conducted successfully")]
+        if not_tested:
+            entries.append((None, "Not tested yet"))
+    elif legend == "new":
+        entries = [(GREEN, "Reachable"), (YELLOW, "Intermittent Ping"), (RED_NEW, "Timed Out"), (None, "Not tested yet")]
+    else:
+        entries = []
+    for i, (fill, label) in enumerate(entries, start=7):
+        ws[f"M{i}"].border = BOX
+        if fill:
+            ws[f"M{i}"].fill = fill
+        ws[f"N{i}"] = label
+        ws[f"N{i}"].border = BOX
     other = wb.create_sheet("RTUs")
     other["A4"] = "IP Address"
     other["A5"] = "10.0.40.9"
@@ -70,6 +89,20 @@ def fill_of(path, sheet, coord):
         wb.close()
 
 
+def legend_of(path, sheet="CRAHs"):
+    wb = load_workbook(path)
+    try:
+        ws = wb[sheet]
+        out = []
+        for r in range(7, 12):
+            fg = ws[f"M{r}"].fill.fgColor
+            fill = (ws[f"M{r}"].fill.fill_type, fg.rgb if fg.type == "rgb" else ("theme", fg.theme, round(fg.tint, 2)))
+            out.append((ws[f"N{r}"].value, fill, ws[f"M{r}"].border.left.style))
+        return out
+    finally:
+        wb.close()
+
+
 class WorkbookTestBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -87,33 +120,69 @@ class MapTests(WorkbookTestBase):
         crahs = wmap.sheet("CRAHs")
         self.assertEqual([c.coordinate for c in crahs.ip_cells], ["A5", "A6", "A7", "G5", "G6"])
         self.assertEqual(crahs.ip_cells[0].description, "CRAH 1")
-        self.assertEqual(crahs.legend, {"green": "M7", "yellow": "M8", "white": "M9"})
+        self.assertEqual({k: e.swatch for k, e in crahs.legend.items()},
+                         {"old_reachable": "M7", "old_failed": "M8", "not_tested": "M9"})
+        self.assertEqual(crahs.legend_style, "old")
+        self.assertEqual(crahs.legend_conflicts, [])
+        self.assertIsNone(wmap.sheet("RTUs").legend_style)
         self.assertEqual(wmap.total_ips, 6)
+
+    def test_new_legend_recognized(self):
+        src = self.dir / "new.xlsx"
+        make_workbook(src, legend="new")
+        crahs = read_workbook_map(src).sheet("CRAHs")
+        self.assertEqual(crahs.legend_style, "new")
+        self.assertEqual(crahs.legend["timed_out"].swatch, "M9")
 
 
 class PlanTests(WorkbookTestBase):
     def test_states_and_changes(self):
         results = [res("10.0.40.1", True),                      # green -> green (no change)
                    res("10.0.40.2", True),                      # yellow -> green
-                   res("10.0.40.3", False),                     # white -> yellow
+                   res("10.0.40.3", False),                     # white -> red
                    res("10.0.60.1", True), res("10.0.60.1", False, loop=2),   # intermittent: yellow stays
-                   res("10.0.40.9", False),                     # RTUs white -> yellow
+                   res("10.0.40.9", False),                     # RTUs white -> red
                    res("192.0.2.1", True)]                      # not in workbook
         plan = plan_color_update(self.src, results)
-        changes = {(c.sheet, c.coordinate): (c.old_state, c.new_state) for c in plan.changes}
-        self.assertEqual(changes, {("CRAHs", "A6"): ("yellow", "green"),
-                                   ("CRAHs", "A7"): ("white", "yellow"),
-                                   ("RTUs", "A5"): ("white", "yellow")})
+        changes = {(c.sheet, c.coordinate): (c.old_state, c.new_state, c.reason) for c in plan.changes}
+        self.assertEqual(changes, {("CRAHs", "A6"): ("yellow", "green", SCAN),
+                                   ("CRAHs", "A7"): ("white", "red", SCAN),
+                                   ("RTUs", "A5"): ("white", "red", SCAN)})
         self.assertEqual(plan.already_correct["CRAHs"], 2)
         self.assertEqual(plan.not_pinged, 1)                    # 10.0.60.2 left unchanged
         self.assertEqual(plan.not_in_workbook, ["192.0.2.1"])
-        self.assertTrue(any("CRAHs" in line for line in summary_lines(plan)))
+        self.assertEqual(plan.legend_sheets, ["CRAHs"])
+        self.assertTrue(any("Legend updated" in line for line in summary_lines(plan)))
+
+    def test_legend_upgrade_without_results_relabels_old_yellow(self):
+        plan = plan_color_update(self.src, [])
+        changes = {(c.sheet, c.coordinate): (c.old_state, c.new_state, c.reason) for c in plan.changes}
+        self.assertEqual(changes, {("CRAHs", "A6"): ("yellow", "red", LEGEND),
+                                   ("CRAHs", "G5"): ("yellow", "red", LEGEND)})
+        self.assertEqual(plan.relabeled, 2)
+        self.assertTrue(plan.has_work)
+
+    def test_new_legend_workbook_needs_no_upgrade(self):
+        src = self.dir / "new.xlsx"
+        make_workbook(src, legend="new")
+        plan = plan_color_update(src, [])
+        self.assertEqual(plan.legend_sheets, [])
+        self.assertEqual(plan.changes, [])                  # yellow there means intermittent: left alone
+        self.assertFalse(plan.has_work)
+
+    def test_refuses_to_overwrite_cells_in_legend_area(self):
+        wb = load_workbook(self.src)
+        wb["CRAHs"]["N10"] = "Checked by J.S."
+        wb.save(self.src)
+        with self.assertRaises(WorkbookUpdateError) as ctx:
+            plan_color_update(self.src, [])
+        self.assertIn("CRAHs!N10", str(ctx.exception))
 
 
 class ApplyTests(WorkbookTestBase):
     RESULTS = [res("10.0.40.1", False), res("10.0.40.2", True), res("10.0.40.3", True), res("10.0.40.9", True)]
 
-    def test_copy_changes_only_target_cells(self):
+    def test_copy_changes_only_target_cells_and_upgrades_legend(self):
         before = self.src.read_bytes()
         plan = plan_color_update(self.src, self.RESULTS)
         out = self.dir / "IP Map_pinged.xlsx"
@@ -121,12 +190,21 @@ class ApplyTests(WorkbookTestBase):
 
         self.assertEqual(self.src.read_bytes(), before, "source must not be modified")
         self.assertIsNone(result.backup)
-        self.assertEqual(result.cells_changed, 4)
-        self.assertEqual(fill_of(out, "CRAHs", "A5"), ("solid", "FFFFFF00"))
-        self.assertEqual(fill_of(out, "CRAHs", "A6"), ("solid", ("theme", 9, 0.8)))
-        self.assertEqual(fill_of(out, "CRAHs", "A7"), ("solid", ("theme", 9, 0.8)))
-        self.assertEqual(fill_of(out, "RTUs", "A5"), ("solid", ("theme", 9, 0.8)))
+        self.assertEqual(result.cells_changed, 5)              # 4 scan results + G5 relabeled
+        self.assertEqual(result.legend_sheets, 1)
+        self.assertEqual(fill_of(out, "CRAHs", "A5"), RED_FILL)     # failed
+        self.assertEqual(fill_of(out, "CRAHs", "A6"), GREEN_FILL)
+        self.assertEqual(fill_of(out, "CRAHs", "A7"), GREEN_FILL)
+        self.assertEqual(fill_of(out, "RTUs", "A5"), GREEN_FILL)
+        self.assertEqual(fill_of(out, "CRAHs", "G5"), RED_FILL)     # old yellow relabeled
         self.assertEqual(fill_of(out, "CRAHs", "G6"), fill_of(self.src, "CRAHs", "G6"))   # not pinged
+        self.assertEqual(legend_of(out), [
+            ("Reachable", GREEN_FILL, "thin"),
+            ("Intermittent Ping", YELLOW_FILL, "thin"),
+            ("Timed Out", RED_FILL, "thin"),
+            ("Not tested yet", NO_FILL, "thin"),
+            (None, NO_FILL, None),
+        ])
         wb = load_workbook(out)
         self.assertTrue(wb["CRAHs"]["A6"].font.bold, "font must be kept")
         self.assertEqual(wb["CRAHs"]["G6"].comment.text, "Confirm the assignment.")
@@ -140,6 +218,20 @@ class ApplyTests(WorkbookTestBase):
                     self.assertEqual(a.read(name), b.read(name), name)
         self.assertEqual([p.name for p in self.dir.iterdir() if "pinginator-" in p.name], [], "temp file left behind")
 
+        # Upgraded file: nothing left to do, and intermittent now maps to yellow.
+        self.assertFalse(plan_color_update(out, self.RESULTS).has_work)
+        plan2 = plan_color_update(out, [res("10.0.40.3", True), res("10.0.40.3", False, loop=2)])
+        self.assertEqual([(c.coordinate, c.new_state) for c in plan2.changes], [("A7", "yellow")])
+
+    def test_two_row_legend_gains_not_tested_row(self):
+        src = self.dir / "two_row.xlsx"
+        make_workbook(src, not_tested=False)
+        out = self.dir / "two_row_out.xlsx"
+        apply_color_plan(plan_color_update(src, []), out, overwrite=False)
+        self.assertEqual([row[0] for row in legend_of(out)],
+                         ["Reachable", "Intermittent Ping", "Timed Out", "Not tested yet", None])
+        self.assertEqual(legend_of(out)[3], ("Not tested yet", NO_FILL, "thin"))
+
     def test_overwrite_makes_backup(self):
         before = self.src.read_bytes()
         plan = plan_color_update(self.src, self.RESULTS)
@@ -147,7 +239,7 @@ class ApplyTests(WorkbookTestBase):
         self.assertEqual(result.output, self.src)
         self.assertEqual(result.backup.name, "IP Map.bak.xlsx")
         self.assertEqual(result.backup.read_bytes(), before)
-        self.assertEqual(fill_of(self.src, "CRAHs", "A5"), ("solid", "FFFFFF00"))
+        self.assertEqual(fill_of(self.src, "CRAHs", "A5"), RED_FILL)
 
         # A second overwrite must not clobber the first backup.
         plan2 = plan_color_update(self.src, [res("10.0.40.1", True)])
@@ -174,14 +266,22 @@ class ApplyTests(WorkbookTestBase):
         with self.assertRaises(WorkbookUpdateError):
             apply_color_plan(plan, self.src, overwrite=False)
 
+    def test_new_legend_red_swatch_is_used(self):
+        src = self.dir / "new.xlsx"
+        make_workbook(src, legend="new")
+        out = self.dir / "new_out.xlsx"
+        apply_color_plan(plan_color_update(src, [res("10.0.40.3", False)]), out, overwrite=False)
+        self.assertEqual(fill_of(out, "CRAHs", "A7"), ("solid", "FFFF9999"))   # the workbook's own red
+
     def test_workbook_without_legend_uses_standard_colors(self):
         src = self.dir / "nolegend.xlsx"
-        make_workbook(src, legend=False)
+        make_workbook(src, legend=None)
         plan = plan_color_update(src, [res("10.0.40.3", True), res("10.0.40.9", False)])
+        self.assertEqual(plan.legend_sheets, [])
         out = self.dir / "nolegend_out.xlsx"
         apply_color_plan(plan, out, overwrite=False)
         self.assertEqual(fill_of(out, "CRAHs", "A7"), ("solid", "FFC6EFCE"))
-        self.assertEqual(fill_of(out, "RTUs", "A5"), ("solid", "FFFFFF00"))
+        self.assertEqual(fill_of(out, "RTUs", "A5"), RED_FILL)
 
 
 if __name__ == "__main__":

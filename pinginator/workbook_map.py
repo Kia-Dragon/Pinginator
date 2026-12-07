@@ -4,8 +4,9 @@ Layout this understands (and degrades gracefully from):
   * A header row near the top (within the first 15 rows) whose IP columns have
     "IP" as a word in the header text, e.g. "PLC IP Address", "Field Server IP".
   * Data rows below that header. Only cells whose whole value is an IP address count.
-  * A legend: a colored swatch cell immediately left of the text
-    "Pings correctly" / "Ping not conducted successfully" / "Not tested yet".
+  * A legend: a colored swatch cell immediately left of each label.
+      current style: Reachable / Intermittent Ping / Timed Out / Not tested yet
+      old style:     Pings correctly / Ping not conducted successfully / Not tested yet
 
 If a sheet has no recognizable IP header, every cell holding just an IP is used.
 Reading only; this module never writes to the workbook.
@@ -18,15 +19,49 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from openpyxl.utils import get_column_letter
+
 HEADER_SCAN_ROWS = 15
 _IP_HEADER_RE = re.compile(r"\bIP\b")
 
-GREEN, YELLOW, WHITE = "green", "yellow", "white"
-LEGEND_TEXT = {
-    GREEN: ("pings correctly",),
-    YELLOW: ("ping not conducted successfully",),
-    WHITE: ("not tested yet",),
+# Cell color states
+GREEN, YELLOW, RED, WHITE = "green", "yellow", "red", "white"
+
+# Legend entry kinds
+REACHABLE, INTERMITTENT, TIMED_OUT, NOT_TESTED = "reachable", "intermittent", "timed_out", "not_tested"
+OLD_REACHABLE, OLD_FAILED = "old_reachable", "old_failed"
+LEGEND_LABELS = {
+    "reachable": REACHABLE,
+    "intermittent ping": INTERMITTENT,
+    "timed out": TIMED_OUT,
+    "not tested yet": NOT_TESTED,
+    "pings correctly": OLD_REACHABLE,
+    "ping not conducted successfully": OLD_FAILED,
 }
+# The current legend, top to bottom: (kind, label, swatch color)
+NEW_LEGEND = (
+    (REACHABLE, "Reachable", GREEN),
+    (INTERMITTENT, "Intermittent Ping", YELLOW),
+    (TIMED_OUT, "Timed Out", RED),
+    (NOT_TESTED, "Not tested yet", WHITE),
+)
+LEGEND_ROWS = len(NEW_LEGEND)
+
+
+@dataclass(frozen=True)
+class LegendEntry:
+    kind: str
+    row: int
+    swatch_col: int
+    text_col: int
+
+    @property
+    def swatch(self) -> str:
+        return f"{get_column_letter(self.swatch_col)}{self.row}"
+
+    @property
+    def text(self) -> str:
+        return f"{get_column_letter(self.text_col)}{self.row}"
 
 
 @dataclass(frozen=True)
@@ -43,7 +78,22 @@ class IpCell:
 class SheetMap:
     name: str
     ip_cells: list[IpCell] = field(default_factory=list)
-    legend: dict[str, str] = field(default_factory=dict)   # state -> swatch cell coordinate
+    legend: dict[str, LegendEntry] = field(default_factory=dict)   # kind -> entry
+    legend_conflicts: list[str] = field(default_factory=list)      # non-legend cells in the 4-row legend area
+
+    @property
+    def legend_style(self) -> str | None:
+        """'old' (needs upgrading), 'new', or None (no legend found)."""
+        if OLD_REACHABLE in self.legend or OLD_FAILED in self.legend:
+            return "old"
+        if REACHABLE in self.legend:
+            return "new"
+        return None
+
+    @property
+    def legend_anchor(self) -> LegendEntry | None:
+        """The green entry: top row of the legend."""
+        return self.legend.get(REACHABLE) or self.legend.get(OLD_REACHABLE)
 
 
 @dataclass
@@ -94,6 +144,27 @@ def _describe(ws, row: int, column: int) -> str:
     return ""
 
 
+def _read_legend(ws, sm: SheetMap, label_cells: list[tuple[str, int, int]]) -> None:
+    """Pick the legend: labels in the same column as the green label, within the legend's rows."""
+    anchor = next(((r, c) for kind, r, c in label_cells if kind in (REACHABLE, OLD_REACHABLE)), None)
+    if anchor is None:
+        return
+    top, text_col = anchor
+    for kind, r, c in label_cells:
+        if c == text_col and top <= r < top + LEGEND_ROWS and kind not in sm.legend:
+            sm.legend[kind] = LegendEntry(kind, r, c - 1, c)
+
+    # The legend occupies LEGEND_ROWS rows x (swatch, label). Anything else there would be overwritten.
+    merged = list(ws.merged_cells.ranges)
+    for r in range(top, top + LEGEND_ROWS):
+        for c in (text_col - 1, text_col):
+            coord = f"{get_column_letter(c)}{r}"
+            value = ws.cell(r, c).value
+            is_label = isinstance(value, str) and value.strip().lower() in LEGEND_LABELS
+            if (value is not None and str(value).strip() and not is_label) or any(coord in m for m in merged):
+                sm.legend_conflicts.append(coord)
+
+
 def read_workbook_map(path: str | Path) -> WorkbookMap:
     from openpyxl import load_workbook
 
@@ -104,14 +175,14 @@ def read_workbook_map(path: str | Path) -> WorkbookMap:
         for ws in wb.worksheets:
             sm = SheetMap(ws.title)
             ip_columns = _find_ip_columns(ws)
+            label_cells: list[tuple[str, int, int]] = []     # (kind, row, column of the label)
             for row in ws.iter_rows():
                 for cell in row:
                     value = cell.value
-                    if isinstance(value, str):
-                        low = value.strip().lower()
-                        for state, texts in LEGEND_TEXT.items():
-                            if low in texts and cell.column > 1 and state not in sm.legend:
-                                sm.legend[state] = ws.cell(cell.row, cell.column - 1).coordinate
+                    if isinstance(value, str) and cell.column > 1:
+                        kind = LEGEND_LABELS.get(value.strip().lower())
+                        if kind:
+                            label_cells.append((kind, cell.row, cell.column))
                     ip = normalize_ip(value)
                     if ip is None:
                         continue
@@ -123,6 +194,7 @@ def read_workbook_map(path: str | Path) -> WorkbookMap:
                                               _describe(ws, cell.row, cell.column)))
             # Reading order: left block top-to-bottom, then right block.
             sm.ip_cells.sort(key=lambda c: (c.column, c.row))
+            _read_legend(ws, sm, label_cells)
             sheets.append(sm)
         return WorkbookMap(path, sheets)
     finally:

@@ -1,15 +1,19 @@
-"""Update the fill color of IP cells in an existing .xlsx, changing nothing else.
+"""Update IP cell colors (and, when needed, the legend) in an existing .xlsx, changing nothing else.
 
 Why not just use openpyxl to save?  openpyxl rebuilds the whole file, which
 resets comment box sizes/positions and drops printer settings.  An .xlsx is a
 zip of XML parts, so instead we:
 
   * point only the affected <c> cells at a different cell style (the "s" attribute),
+  * for a legend upgrade, rewrite just the legend's swatch/label cells,
   * append any needed styles / fills to xl/styles.xml (existing entries untouched),
   * copy every other part of the package unchanged.
 
-The green / yellow used are taken from the workbook's own legend swatches
-("Pings correctly" / "Ping not conducted successfully") so they match exactly.
+Colors:      Reachable = green, Intermittent Ping = yellow, Timed Out = red.
+Legend upgrade: a sheet still using the old legend ("Pings correctly" /
+"Ping not conducted successfully") gets the 4-row legend Reachable /
+Intermittent Ping / Timed Out / Not tested yet, and its existing yellow IP
+cells (old meaning: ping failed) become red.
 
 Nothing is written until apply_color_plan() is called, and the result is written
 to a temporary file, verified, and only then moved into place.
@@ -29,19 +33,28 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Sequence
+from xml.sax.saxutils import escape as xml_escape
+
+from openpyxl.utils import column_index_from_string, get_column_letter
 
 from .models import PingResult
-from .report import ACCESSIBLE, summarize_targets
-from .workbook_map import GREEN, WHITE, YELLOW, WorkbookMap, normalize_ip, read_workbook_map
+from .report import ACCESSIBLE, INTERMITTENT as CAT_INTERMITTENT, summarize_targets
+from .workbook_map import (GREEN, INTERMITTENT, NEW_LEGEND, NOT_TESTED, OLD_FAILED, OLD_REACHABLE, REACHABLE, RED,
+                           TIMED_OUT, WHITE, YELLOW, SheetMap, WorkbookMap, normalize_ip, read_workbook_map)
 
 OTHER = "other color"
+SCAN, LEGEND = "Scan result", "Legend update"     # why a cell changes
 
 _DEFAULT_FILLS = {
     GREEN: '<fill><patternFill patternType="solid"><fgColor rgb="FFC6EFCE"/>'
            '<bgColor indexed="64"/></patternFill></fill>',
     YELLOW: '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/>'
             '<bgColor indexed="64"/></patternFill></fill>',
+    RED: '<fill><patternFill patternType="solid"><fgColor rgb="FFFFC7CE"/>'
+         '<bgColor indexed="64"/></patternFill></fill>',
 }
+# Which legend swatch defines each color (first found wins).
+_SWATCH_SOURCES = {GREEN: (REACHABLE, OLD_REACHABLE), YELLOW: (INTERMITTENT, OLD_FAILED), RED: (TIMED_OUT,)}
 
 _NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _NS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -78,6 +91,38 @@ def _set_attr(tag: str, name: str, value: str) -> str:
     if tag.endswith("/>"):
         return tag[:-2].rstrip() + f' {name}="{value}"/>'
     return tag[:-1] + f' {name}="{value}">'
+
+
+def _cell_element_re(coord: str) -> re.Pattern:
+    """The whole <c> element (self-closing or with content) for one cell."""
+    return re.compile(r'<c\b[^>]*?\sr="' + re.escape(coord) + r'"[^>]*?(?:/>|>.*?</c>)', re.S)
+
+
+def _split_coord(coord: str) -> tuple[int, int]:
+    m = re.fullmatch(r"([A-Z]+)(\d+)", coord)
+    return column_index_from_string(m.group(1)), int(m.group(2))
+
+
+def _with_spans(row_tag: str, col: int) -> str:
+    spans = _get_attr(row_tag, "spans")
+    if spans and re.fullmatch(r"\d+:\d+", spans):
+        lo, hi = (int(x) for x in spans.split(":"))
+        if not lo <= col <= hi:
+            return _set_attr(row_tag, "spans", f"{min(lo, col)}:{max(hi, col)}")
+    return row_tag
+
+
+def _expand_dimension(xml: str, col: int, row: int) -> str:
+    m = re.search(r'<dimension\b[^>]*\sref="([A-Z]+\d+)(?::([A-Z]+\d+))?"', xml)
+    if not m:
+        return xml
+    c1, r1 = _split_coord(m.group(1))
+    c2, r2 = _split_coord(m.group(2) or m.group(1))
+    new_ref = f"{get_column_letter(min(c1, col))}{min(r1, row)}:{get_column_letter(max(c2, col))}{max(r2, row)}"
+    old_ref = m.group(1) + (":" + m.group(2) if m.group(2) else "")
+    if new_ref == old_ref or new_ref == f"{m.group(1)}:{m.group(1)}":
+        return xml
+    return xml[:m.start(1)] + new_ref + xml[m.end(2) if m.group(2) else m.end(1):]
 
 
 def _fill_key(fill_xml: str) -> tuple:
@@ -179,14 +224,16 @@ class _Package:
             self._sheet_xml[sheet] = self.data[self.sheet_parts[sheet]].decode("utf-8")
         return self._sheet_xml[sheet]
 
-    def _cell_tag(self, sheet: str, coord: str) -> re.Match:
-        m = re.search(r'<c\b[^>]*?\sr="' + re.escape(coord) + r'"[^>]*>', self._sheet(sheet))
-        if m is None:
-            raise WorkbookUpdateError(f"Cell {sheet}!{coord} was not found in the file.")
-        return m
+    def _cell_tag(self, sheet: str, coord: str) -> re.Match | None:
+        return re.search(r'<c\b[^>]*?\sr="' + re.escape(coord) + r'"[^>]*>', self._sheet(sheet))
 
-    def cell_style(self, sheet: str, coord: str) -> int:
-        s = _get_attr(self._cell_tag(sheet, coord).group(0), "s")
+    def cell_style(self, sheet: str, coord: str, default: int | None = None) -> int:
+        m = self._cell_tag(sheet, coord)
+        if m is None:
+            if default is not None:
+                return default
+            raise WorkbookUpdateError(f"Cell {sheet}!{coord} was not found in the file.")
+        s = _get_attr(m.group(0), "s")
         return int(s) if s else 0
 
     def _all_xfs(self) -> list[str]:
@@ -201,7 +248,7 @@ class _Package:
         return (self.fills + self.new_fills)[fill_id]
 
     def cell_fill_key(self, sheet: str, coord: str) -> tuple:
-        return _fill_key(self.fill_xml(self.fill_id_of_xf(self.cell_style(sheet, coord))))
+        return _fill_key(self.fill_xml(self.fill_id_of_xf(self.cell_style(sheet, coord, default=0))))
 
     def add_fill(self, fill_xml: str) -> int:
         self.new_fills.append(fill_xml)
@@ -227,8 +274,49 @@ class _Package:
 
     def set_cell_style(self, sheet: str, coord: str, xf_index: int) -> None:
         m = self._cell_tag(sheet, coord)
+        if m is None:
+            raise WorkbookUpdateError(f"Cell {sheet}!{coord} was not found in the file.")
         xml = self._sheet(sheet)
         self._sheet_xml[sheet] = xml[:m.start()] + _set_attr(m.group(0), "s", str(xf_index)) + xml[m.end():]
+        self.modified_sheets.add(sheet)
+
+    def put_cell(self, sheet: str, coord: str, xf_index: int, text: str | None = None) -> None:
+        """Write (replace or create) a cell with a style and optional inline text."""
+        col, row = _split_coord(coord)
+        if text is None:
+            new = f'<c r="{coord}" s="{xf_index}"/>'
+        else:
+            new = f'<c r="{coord}" s="{xf_index}" t="inlineStr"><is><t>{xml_escape(text)}</t></is></c>'
+        xml = self._sheet(sheet)
+        m = _cell_element_re(coord).search(xml)
+        if m:
+            xml = xml[:m.start()] + new + xml[m.end():]
+        else:
+            rm = re.search(r'<row\b[^>]*?\sr="%d"[^>]*?(/?)>' % row, xml)
+            if rm and rm.group(1) == "/":                     # empty self-closing row
+                open_tag = _with_spans(rm.group(0)[:-2].rstrip() + ">", col)
+                xml = xml[:rm.start()] + open_tag + new + "</row>" + xml[rm.end():]
+            elif rm:
+                end = xml.index("</row>", rm.end())
+                insert_at = end
+                for cm in re.finditer(r'<c\b[^>]*?\sr="([A-Z]+)\d+"', xml[rm.end():end]):
+                    if column_index_from_string(cm.group(1)) > col:
+                        insert_at = rm.end() + cm.start()
+                        break
+                xml = (xml[:rm.start()] + _with_spans(rm.group(0), col) + xml[rm.end():insert_at]
+                       + new + xml[insert_at:])
+            else:                                              # no such row yet
+                pos = None
+                for rr in re.finditer(r'<row\b[^>]*?\sr="(\d+)"', xml):
+                    if int(rr.group(1)) > row:
+                        pos = rr.start()
+                        break
+                if pos is None:
+                    if "</sheetData>" not in xml:
+                        raise WorkbookUpdateError(f"Unsupported sheet layout in '{sheet}'.")
+                    pos = xml.index("</sheetData>")
+                xml = xml[:pos] + f'<row r="{row}">{new}</row>' + xml[pos:]
+        self._sheet_xml[sheet] = _expand_dimension(xml, col, row)
         self.modified_sheets.add(sheet)
 
     # -- output --------------------------------------------------------------
@@ -272,6 +360,7 @@ class CellChange:
     description: str
     old_state: str
     new_state: str
+    reason: str = SCAN
 
 
 @dataclass
@@ -283,12 +372,22 @@ class ColorPlan:
     not_in_workbook: list[str] = field(default_factory=list)
     sheet_order: list[str] = field(default_factory=list)
     legend_found: dict[str, bool] = field(default_factory=dict)
+    legend_sheets: list[str] = field(default_factory=list)       # sheets whose legend will be upgraded
     source_stamp: tuple[int, int] = (0, 0)                       # (mtime_ns, size) at preview time
+    scanned: bool = True                                         # False: legend upgrade only, no results
+
+    @property
+    def has_work(self) -> bool:
+        return bool(self.changes or self.legend_sheets)
+
+    @property
+    def relabeled(self) -> int:
+        return sum(1 for c in self.changes if c.reason == LEGEND)
 
     def by_sheet(self) -> dict[str, Counter]:
         out: dict[str, Counter] = {}
         for ch in self.changes:
-            out.setdefault(ch.sheet, Counter())[(ch.old_state, ch.new_state)] += 1
+            out.setdefault(ch.sheet, Counter())[(ch.old_state, ch.new_state, ch.reason)] += 1
         return out
 
 
@@ -298,24 +397,26 @@ def _stamp(path: Path) -> tuple[int, int]:
 
 
 def _palette_fill_ids(pkg: _Package, wmap: WorkbookMap) -> dict[str, int]:
-    """Fill ids of the legend swatches for green / yellow, where present."""
+    """Fill ids of the legend swatches for green / yellow / red, where present."""
     found: dict[str, int] = {}
-    for sm in wmap.sheets:
-        for state in (GREEN, YELLOW):
-            if state in found or state not in sm.legend:
-                continue
-            try:
-                fill_id = pkg.fill_id_of_xf(pkg.cell_style(sm.name, sm.legend[state]))
-            except (WorkbookUpdateError, IndexError):
-                continue
-            if _fill_key(pkg.fill_xml(fill_id)) != ("none",):
-                found[state] = fill_id
+    for state, kinds in _SWATCH_SOURCES.items():
+        for kind in kinds:
+            for sm in wmap.sheets:
+                entry = sm.legend.get(kind)
+                if state in found or entry is None:
+                    continue
+                try:
+                    fill_id = pkg.fill_id_of_xf(pkg.cell_style(sm.name, entry.swatch))
+                except (WorkbookUpdateError, IndexError):
+                    continue
+                if _fill_key(pkg.fill_xml(fill_id)) != ("none",):
+                    found[state] = fill_id
     return found
 
 
 def _palette_keys(pkg: _Package, fill_ids: dict[str, int]) -> dict[str, tuple]:
     return {state: _fill_key(pkg.fill_xml(fill_ids[state])) if state in fill_ids else _fill_key(_DEFAULT_FILLS[state])
-            for state in (GREEN, YELLOW)}
+            for state in (GREEN, YELLOW, RED)}
 
 
 def _state_of(key: tuple, palette: dict[str, tuple]) -> str:
@@ -326,13 +427,23 @@ def _state_of(key: tuple, palette: dict[str, tuple]) -> str:
 
 
 def desired_states(results: Sequence[PingResult]) -> dict[str, str]:
-    """IP -> green (Accessible every time) or yellow (Not Accessible / Intermittent)."""
+    """IP -> green (Accessible every time), yellow (Intermittent) or red (Not Accessible)."""
     out = {}
     for s in summarize_targets(results):
         ip = normalize_ip(s.target)
         if ip is not None:
-            out[ip] = GREEN if s.category == ACCESSIBLE else YELLOW
+            out[ip] = GREEN if s.category == ACCESSIBLE else (YELLOW if s.category == CAT_INTERMITTENT else RED)
     return out
+
+
+def _legend_conflict_error(sheets: Sequence[SheetMap]) -> WorkbookUpdateError | None:
+    cells = [f"{sm.name}!{c}" for sm in sheets for c in sm.legend_conflicts]
+    if not cells:
+        return None
+    return WorkbookUpdateError(
+        "The legend can't be updated because these cells, where the new legend rows go, aren't empty:\n\n"
+        + "\n".join(cells[:12]) + ("\n…" if len(cells) > 12 else "")
+        + "\n\nMove or clear them and try again.")
 
 
 def plan_color_update(workbook: str | Path, results: Sequence[PingResult]) -> ColorPlan:
@@ -343,42 +454,65 @@ def plan_color_update(workbook: str | Path, results: Sequence[PingResult]) -> Co
     palette = _palette_keys(pkg, fill_ids)
     wanted = desired_states(results)
 
+    upgrade = [sm for sm in wmap.sheets if sm.legend_style == "old"]
+    error = _legend_conflict_error(upgrade)
+    if error:
+        raise error
+
     plan = ColorPlan(workbook=path, changes=[], sheet_order=[s.name for s in wmap.sheets],
-                     legend_found={state: state in fill_ids for state in (GREEN, YELLOW)},
-                     source_stamp=_stamp(path))
+                     legend_found={state: state in fill_ids for state in (GREEN, YELLOW, RED)},
+                     legend_sheets=[sm.name for sm in upgrade], source_stamp=_stamp(path),
+                     scanned=bool(results))
     found: set[str] = set()
     for sm in wmap.sheets:
+        relabel_yellow = sm.legend_style == "old"
         for cell in sm.ip_cells:
-            want = wanted.get(cell.ip)
-            if want is None:
-                plan.not_pinged += 1          # left exactly as it is
-                continue
-            found.add(cell.ip)
             current = _state_of(pkg.cell_fill_key(sm.name, cell.coordinate), palette)
+            want, reason = wanted.get(cell.ip), SCAN
+            if want is None:
+                if relabel_yellow and current == YELLOW:
+                    want, reason = RED, LEGEND      # old "Ping not conducted successfully" = Timed Out
+                else:
+                    plan.not_pinged += 1            # left exactly as it is
+                    continue
+            else:
+                found.add(cell.ip)
             if current == want:
                 plan.already_correct[sm.name] += 1
             else:
-                plan.changes.append(CellChange(sm.name, cell.coordinate, cell.ip, cell.description, current, want))
+                plan.changes.append(CellChange(sm.name, cell.coordinate, cell.ip, cell.description,
+                                               current, want, reason))
     plan.not_in_workbook = [ip for ip in wanted if ip not in found]
     return plan
 
 
 def summary_lines(plan: ColorPlan) -> list[str]:
     lines = []
+    if plan.legend_sheets:
+        lines.append(f"Legend updated on {len(plan.legend_sheets)} tab(s) to: "
+                     + " / ".join(label for _, label, _ in NEW_LEGEND))
+        lines.append(f"Existing yellow IP cells changed to red (old \"Ping not conducted successfully\" "
+                     f"= Timed Out): {plan.relabeled}")
     by_sheet = plan.by_sheet()
     for sheet in plan.sheet_order:
         counter = by_sheet.get(sheet)
         correct = plan.already_correct.get(sheet, 0)
         if not counter and not correct:
             continue
-        parts = [f"{n} {old} → {new}" for (old, new), n in sorted(counter.items())] if counter else ["no changes"]
+        parts = ([f"{n} {old} → {new}" + (" (legend update)" if reason == LEGEND else "")
+                  for (old, new, reason), n in sorted(counter.items())] if counter else ["no changes"])
         tail = f"   ({correct} already correct)" if correct else ""
         lines.append(f"{sheet}: {', '.join(parts)}{tail}")
-    lines.append(f"Not pinged in this run (left unchanged): {plan.not_pinged}")
+    if plan.scanned:
+        lines.append(f"Not pinged in this run (left unchanged): {plan.not_pinged}")
+    else:
+        lines.append(f"No scan results used — other IP cells left unchanged: {plan.not_pinged}")
     if plan.not_in_workbook:
         shown = ", ".join(plan.not_in_workbook[:8]) + (" …" if len(plan.not_in_workbook) > 8 else "")
         lines.append(f"Pinged but not found in this workbook: {len(plan.not_in_workbook)} ({shown})")
-    missing = [s for s, ok in plan.legend_found.items() if not ok]
+    used = {c.new_state for c in plan.changes} | ({GREEN, YELLOW, RED} if plan.legend_sheets else set())
+    missing = [s for s, ok in plan.legend_found.items() if not ok and s in used
+               and not (s == RED and plan.legend_sheets)]      # the upgrade adds the red swatch itself
     if missing:
         lines.append(f"Note: no legend swatch found for {', '.join(missing)}; a standard color will be used.")
     return lines
@@ -392,6 +526,7 @@ class ApplyResult:
     output: Path
     backup: Path | None
     cells_changed: int
+    legend_sheets: int = 0
 
 
 def lock_file_for(path: Path) -> Path | None:
@@ -427,16 +562,51 @@ def backup_path_for(source: Path, when: datetime | None = None) -> Path:
     return candidate
 
 
-def _count_comments(path: Path) -> int:
+def _rewrite_legend(pkg: _Package, sm: SheetMap, fill_ids: dict[str, int]) -> dict[str, tuple[str | None, str | None]]:
+    """Replace an old legend with the 4-row legend. Returns {coord: (expected text, expected color)}."""
+    anchor = sm.legend_anchor
+    swatch_xf = pkg.cell_style(sm.name, anchor.swatch)
+    text_xf = pkg.cell_style(sm.name, anchor.text)
+    not_tested = sm.legend.get(NOT_TESTED)
+    if not_tested:     # keep its own look (no fill, its alignment)
+        nt_swatch_xf = pkg.cell_style(sm.name, not_tested.swatch, default=-1)
+        if nt_swatch_xf == -1:
+            nt_swatch_xf = pkg.xf_with_fill(swatch_xf, 0)
+        nt_text_xf = pkg.cell_style(sm.name, not_tested.text)
+    else:              # same borders as the other rows, no fill
+        nt_swatch_xf, nt_text_xf = pkg.xf_with_fill(swatch_xf, 0), text_xf
+
+    expected: dict[str, tuple[str | None, str | None]] = {}
+    for i, (kind, label, color) in enumerate(NEW_LEGEND):
+        row = anchor.row + i
+        swatch = f"{get_column_letter(anchor.swatch_col)}{row}"
+        text = f"{get_column_letter(anchor.text_col)}{row}"
+        if kind == NOT_TESTED:
+            sx, tx = nt_swatch_xf, nt_text_xf
+        else:
+            sx, tx = pkg.xf_with_fill(swatch_xf, fill_ids[color]), text_xf
+        pkg.put_cell(sm.name, swatch, sx)
+        pkg.put_cell(sm.name, text, tx, text=label)
+        expected[swatch] = (None, color)
+        expected[text] = (label, None)
+    return expected
+
+
+def _normalize_sheet(xml: str, drop_cells: set[str]) -> str:
+    """Sheet XML minus things a color/legend update may legitimately change."""
+    for coord in drop_cells:
+        xml = _cell_element_re(coord).sub("", xml)
+    xml = _S_ATTR_RE.sub(r"\1", xml)
+    xml = re.sub(r'(<row\b[^>]*?)\sspans="[^"]*"', r"\1", xml)
+    xml = re.sub(r"<dimension\b[^>]*/>", "", xml)
+    xml = re.sub(r"<row\b[^>]*?/>", "", xml)
+    return re.sub(r"<row\b[^>]*?></row>", "", xml)
+
+
+def _verify(src: Path, tmp: Path, plan: ColorPlan, palette: dict[str, tuple], changed_parts: set[str],
+            legend_expected: dict[str, dict[str, tuple[str | None, str | None]]]) -> None:
     from openpyxl import load_workbook
-    wb = load_workbook(path)
-    try:
-        return sum(1 for ws in wb.worksheets for row in ws.iter_rows() for c in row if c.comment)
-    finally:
-        wb.close()
 
-
-def _verify(src: Path, tmp: Path, plan: ColorPlan, palette: dict[str, tuple], changed_parts: set[str]) -> None:
     before, after = _Package(src), _Package(tmp)
     if [i.filename for i in before.infos] != [i.filename for i in after.infos]:
         raise WorkbookUpdateError("Verification failed: the file's parts changed.")
@@ -444,20 +614,37 @@ def _verify(src: Path, tmp: Path, plan: ColorPlan, palette: dict[str, tuple], ch
         if name not in changed_parts and after.data[name] != data:
             raise WorkbookUpdateError(f"Verification failed: {name} changed unexpectedly.")
     for sheet in plan.sheet_order:
-        part = before.sheet_parts.get(sheet)
-        if part in changed_parts:
-            # Apart from cell style references, the sheet XML must be identical.
-            if _S_ATTR_RE.sub(r"\1", before._sheet(sheet)) != _S_ATTR_RE.sub(r"\1", after._sheet(sheet)):
+        if before.sheet_parts.get(sheet) in changed_parts:
+            drop = set(legend_expected.get(sheet, {}))
+            if _normalize_sheet(before._sheet(sheet), drop) != _normalize_sheet(after._sheet(sheet), drop):
                 raise WorkbookUpdateError(f"Verification failed: sheet '{sheet}' content changed.")
     for ch in plan.changes:
         if _state_of(after.cell_fill_key(ch.sheet, ch.coordinate), palette) != ch.new_state:
             raise WorkbookUpdateError(f"Verification failed: {ch.sheet}!{ch.coordinate} is not {ch.new_state}.")
-    if _count_comments(src) != _count_comments(tmp):
+
+    def comments_and_values(path: Path):
+        wb = load_workbook(path)
+        try:
+            comments = sum(1 for ws in wb.worksheets for row in ws.iter_rows() for c in row if c.comment)
+            values = {(s, coord): wb[s][coord].value for s, cells in legend_expected.items() for coord in cells}
+            return comments, values
+        finally:
+            wb.close()
+
+    comments_before, _ = comments_and_values(src)
+    comments_after, legend_values = comments_and_values(tmp)
+    if comments_before != comments_after:
         raise WorkbookUpdateError("Verification failed: cell comments were not preserved.")
+    for sheet, cells in legend_expected.items():
+        for coord, (text, color) in cells.items():
+            if text is not None and legend_values[(sheet, coord)] != text:
+                raise WorkbookUpdateError(f"Verification failed: legend {sheet}!{coord} is not '{text}'.")
+            if color is not None and _state_of(after.cell_fill_key(sheet, coord), palette) != color:
+                raise WorkbookUpdateError(f"Verification failed: legend {sheet}!{coord} is not {color}.")
 
 
 def apply_color_plan(plan: ColorPlan, output: str | Path, *, overwrite: bool) -> ApplyResult:
-    """Write the colors. ``overwrite`` replaces the source (after a backup copy); otherwise ``output`` is a new file."""
+    """Write the colors (and legend). ``overwrite`` replaces the source after a backup; otherwise ``output`` is new."""
     src = Path(plan.workbook)
     out = src if overwrite else Path(output)
     if not overwrite and out.resolve() == src.resolve():
@@ -471,20 +658,31 @@ def apply_color_plan(plan: ColorPlan, output: str | Path, *, overwrite: bool) ->
     pkg = _Package(src)
     wmap = read_workbook_map(src)
     fill_ids = _palette_fill_ids(pkg, wmap)
-    palette = _palette_keys(pkg, fill_ids)
-    for state in (GREEN, YELLOW):
+    for state in (GREEN, YELLOW, RED):
         if state not in fill_ids:
             fill_ids[state] = pkg.add_fill(_DEFAULT_FILLS[state])
+    palette = _palette_keys(pkg, fill_ids)
+
     for ch in plan.changes:
         new_xf = pkg.xf_with_fill(pkg.cell_style(ch.sheet, ch.coordinate), fill_ids[ch.new_state])
         pkg.set_cell_style(ch.sheet, ch.coordinate, new_xf)
+
+    legend_expected: dict[str, dict[str, tuple[str | None, str | None]]] = {}
+    upgrade = [wmap.sheet(name) for name in plan.legend_sheets]
+    if any(sm.legend_style != "old" for sm in upgrade):
+        raise WorkbookUpdateError(f"{src.name} has changed since the preview was made. Open the preview again.")
+    error = _legend_conflict_error(upgrade)
+    if error:
+        raise error
+    for sm in upgrade:
+        legend_expected[sm.name] = _rewrite_legend(pkg, sm, fill_ids)
     changed_parts = set(pkg.changed_parts())
 
     tmp = out.with_name(f".{out.stem}.pinginator-{uuid.uuid4().hex[:8]}.tmp{out.suffix}")
     backup = None
     try:
         pkg.save(tmp)
-        _verify(src, tmp, plan, palette, changed_parts)
+        _verify(src, tmp, plan, palette, changed_parts, legend_expected)
         if overwrite:
             backup = backup_path_for(src)
             shutil.copy2(src, backup)
@@ -492,4 +690,4 @@ def apply_color_plan(plan: ColorPlan, output: str | Path, *, overwrite: bool) ->
     finally:
         if tmp.exists():
             tmp.unlink()
-    return ApplyResult(out, backup, len(plan.changes))
+    return ApplyResult(out, backup, len(plan.changes), len(legend_expected))

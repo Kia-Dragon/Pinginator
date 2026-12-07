@@ -513,10 +513,8 @@ class PinginatorApp:
         return lines
 
     def _update_workbook_colors(self) -> None:
-        if not self.results:
-            messagebox.showinfo("Nothing to apply", "Run a scan first.", parent=self.root)
-            return
-        default = self.source_workbook or (Path(self.settings["last_workbook"]) if self.settings.get("last_workbook") else None)
+        # Works without scan results too: then only an old-style legend is upgraded.
+        default =self.source_workbook or (Path(self.settings["last_workbook"]) if self.settings.get("last_workbook") else None)
         path = filedialog.askopenfilename(
             parent=self.root, title="Choose the workbook to update",
             initialdir=str(default.parent) if default and default.parent.is_dir() else str(app_dir()),
@@ -536,9 +534,10 @@ class PinginatorApp:
             self.root.config(cursor="")
         self.settings["last_workbook"] = str(path)
 
-        if not plan.changes:
-            messagebox.showinfo("No changes needed",
-                                "The workbook colors already match these results.\n\n" + "\n".join(summary_lines(plan)),
+        if not plan.has_work:
+            reason = ("The workbook colors already match these results." if self.results else
+                      "The workbook's legend is already up to date. Run a scan to update IP colors.")
+            messagebox.showinfo("No changes needed", reason + "\n\n" + "\n".join(summary_lines(plan)),
                                 parent=self.root)
             return
         dialog = ColorPreviewDialog(self.root, plan)
@@ -546,7 +545,10 @@ class PinginatorApp:
         result = dialog.result
         if result is None:
             return
-        msg = f"Updated {result.cells_changed} IP cell color(s).\n\nSaved to:\n{result.output}"
+        msg = f"Updated {result.cells_changed} IP cell color(s)"
+        if result.legend_sheets:
+            msg += f" and the legend on {result.legend_sheets} tab(s)"
+        msg += f".\n\nSaved to:\n{result.output}"
         if result.backup:
             msg += f"\n\nBackup of the original:\n{result.backup}"
         self.status_var.set(f"Workbook updated: {result.cells_changed} cell(s) recolored in {result.output.name}.")

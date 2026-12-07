@@ -8,9 +8,9 @@ from tkinter import filedialog, messagebox, ttk
 
 from .workbook_colorizer import (ApplyResult, ColorPlan, WorkbookLockedError, WorkbookUpdateError,
                                  apply_color_plan, backup_path_for, default_copy_path, summary_lines)
-from .workbook_map import GREEN, WHITE, YELLOW, WorkbookMap
+from .workbook_map import GREEN, RED, WHITE, YELLOW, WorkbookMap
 
-_STATE_BG = {GREEN: "#d9f2d0", YELLOW: "#ffff66", WHITE: "#ffffff"}
+_STATE_BG = {GREEN: "#d9f2d0", YELLOW: "#ffff66", RED: "#ffc7ce", WHITE: "#ffffff"}
 
 
 class _Modal(tk.Toplevel):
@@ -98,8 +98,11 @@ class ColorPreviewDialog(_Modal):
         frm.rowconfigure(3, weight=1)
 
         ttk.Label(frm, text=f"Workbook: {src}", wraplength=900).grid(row=0, column=0, sticky="w")
-        ttk.Label(frm, text=f"{len(plan.changes)} IP cell(s) will change color. Nothing else in the workbook is modified.",
-                  font=("Segoe UI", 10, "bold")).grid(row=1, column=0, sticky="w", pady=(8, 4))
+        headline = f"{len(plan.changes)} IP cell(s) will change color"
+        if plan.legend_sheets:
+            headline += f" and the legend will be updated on {len(plan.legend_sheets)} tab(s)"
+        ttk.Label(frm, text=headline + ". Nothing else in the workbook is modified.",
+                  font=("Segoe UI", 10, "bold"), wraplength=900).grid(row=1, column=0, sticky="w", pady=(8, 4))
 
         lines = summary_lines(plan)
         summary = tk.Text(frm, height=min(len(lines), 10), wrap="word", relief="flat",
@@ -113,7 +116,7 @@ class ColorPreviewDialog(_Modal):
         tf.columnconfigure(0, weight=1)
         tf.rowconfigure(0, weight=1)
         cols = (("sheet", "Sheet", 120), ("cell", "Cell", 55), ("ip", "IP Address", 120),
-                ("desc", "Description", 230), ("from", "From", 90), ("to", "To", 90))
+                ("desc", "Description", 230), ("from", "From", 80), ("to", "To", 80), ("why", "Why", 110))
         tree = ttk.Treeview(tf, columns=[c[0] for c in cols], show="headings", height=12)
         for key, heading, width in cols:
             tree.heading(key, text=heading)
@@ -122,7 +125,7 @@ class ColorPreviewDialog(_Modal):
             tree.tag_configure(state, background=bg)
         for ch in plan.changes:
             tree.insert("", "end", tags=(ch.new_state,), values=(
-                ch.sheet, ch.coordinate, ch.ip, ch.description, ch.old_state, ch.new_state))
+                ch.sheet, ch.coordinate, ch.ip, ch.description, ch.old_state, ch.new_state, ch.reason))
         ys = ttk.Scrollbar(tf, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=ys.set)
         tree.grid(row=0, column=0, sticky="nsew")
