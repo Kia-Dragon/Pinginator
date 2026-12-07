@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from datetime import date
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -11,6 +12,13 @@ from .workbook_colorizer import (ApplyResult, ColorPlan, WorkbookLockedError, Wo
 from .workbook_map import GREEN, RED, WHITE, YELLOW, WorkbookMap
 
 _STATE_BG = {GREEN: "#d9f2d0", YELLOW: "#ffff66", RED: "#ffc7ce", WHITE: "#ffffff"}
+
+
+def _fmt_version(value) -> str:
+    """1.2000000000000002 -> '1.2'; 1 -> '1'; text as is."""
+    if isinstance(value, float):
+        return f"{value:.10g}"
+    return "" if value is None else str(value)
 
 
 class _Modal(tk.Toplevel):
@@ -90,7 +98,7 @@ class ColorPreviewDialog(_Modal):
         self.plan = plan
         self.result: ApplyResult | None = None
         src = Path(plan.workbook)
-        self.minsize(760, 520)
+        self.minsize(760, 580)
 
         frm = ttk.Frame(self, padding=14)
         frm.pack(fill="both", expand=True)
@@ -131,8 +139,21 @@ class ColorPreviewDialog(_Modal):
         tree.grid(row=0, column=0, sticky="nsew")
         ys.grid(row=0, column=1, sticky="ns")
 
+        self.log_var = tk.BooleanVar(value=plan.rev_log is not None)
+        if plan.rev_log is not None:
+            log = plan.rev_log
+            lf = ttk.LabelFrame(frm, text="Revision log", padding=8)
+            lf.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+            lf.columnconfigure(0, weight=1)
+            ttk.Checkbutton(lf, text=f"Add an entry to the '{log.sheet}' tab (row {log.next_row})",
+                            variable=self.log_var).grid(row=0, column=0, sticky="w")
+            version = _fmt_version(log.last_version) if log.ver_col else ""
+            parts = [p for p in (version, date.today().isoformat(), plan.log_entry_text()) if p]
+            ttk.Label(lf, text="   " + "  |  ".join(parts), foreground="#444",
+                      wraplength=880).grid(row=1, column=0, sticky="w", pady=(4, 0))
+
         save = ttk.LabelFrame(frm, text="Save", padding=8)
-        save.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        save.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         save.columnconfigure(1, weight=1)
         self.mode = tk.StringVar(value="copy")
         self.copy_path = tk.StringVar(value=str(default_copy_path(src)))
@@ -148,7 +169,7 @@ class ColorPreviewDialog(_Modal):
                   foreground="#666").grid(row=1, column=1, columnspan=2, sticky="w", padx=6, pady=(6, 0))
 
         btns = ttk.Frame(frm)
-        btns.grid(row=5, column=0, sticky="e", pady=(12, 0))
+        btns.grid(row=6, column=0, sticky="e", pady=(12, 0))
         ttk.Button(btns, text="Apply", command=self._apply).pack(side="left")
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="left", padx=(6, 0))
 
@@ -191,7 +212,7 @@ class ColorPreviewDialog(_Modal):
         try:
             self.config(cursor="watch")
             self.update_idletasks()
-            self.result = apply_color_plan(self.plan, output, overwrite=overwrite)
+            self.result = apply_color_plan(self.plan, output, overwrite=overwrite, log_entry=self.log_var.get())
         except WorkbookLockedError as exc:
             messagebox.showerror("Workbook is open", str(exc), parent=self)
             return

@@ -146,7 +146,7 @@ Pinginator understands IP map workbooks laid out like this: one sheet per equipm
 
 - **IP columns** are found from a header within the first 15 rows that contains **"IP"** as a word, for example "PLC IP Address", "Field Server IP", "Main IP" or "IP Address". A sheet can have several IP columns, such as side-by-side blocks for different areas.
 - Only cells **below the header that contain just an IP address** are used, so titles, notes and the legend are ignored.
-- Tabs without an IP column, such as a **Rev Log** (revision history), are skipped. They show as "0 IPs" in the sheet picker and are never changed.
+- Tabs without an IP column, such as a **Rev Log** (revision history), are skipped when loading targets. They show as "0 IPs" in the sheet picker. A revision-log tab only gets a new row when you update colors and leave that option ticked (see [Revision log entry](#revision-log-entry)).
 - Formatting on other cells (for example white-filled description columns) is left alone. An IP cell that is white or has no fill counts as "not tested".
 - The **legend** is found from its text. The colored cell immediately to the left of each label defines that color: "Reachable" = green, "Intermittent Ping" = yellow, "Timed Out" = red.
 - **Older legends** ("Pings correctly" / "Ping not conducted successfully", with or without "Not tested yet") are recognized too, and are upgraded the next time you update colors. See [Legend upgrade](#legend-upgrade).
@@ -187,11 +187,20 @@ That last rule means you can test one sheet today and another tomorrow without w
 
 You don't need a scan for this: click **Update Workbook Colors…** with no results and the preview offers just the legend upgrade. If any cell where the new legend rows go isn't empty, Pinginator lists those cells and makes no change.
 
+<a id="revision-log-entry"></a>
+**Revision log entry.** If the workbook has a revision-log tab (a tab with no IPs whose header row has a **Date** column and a **What was changed** / Description column, plus an optional **Ver** column), the preview offers *Add an entry to the 'Rev Log' tab*. It is ticked by default; untick it to leave the log alone. The entry goes in the first empty row below the last entry:
+
+| Ver | Date | What was changed |
+|---|---|---|
+| Same as the latest entry | Today | e.g. *Ping colors updated by Pinginator: 16 → green, 1 → yellow, 6 → red* |
+
+The counts are IP cells that changed color because of the scan. A legend upgrade is noted too, for example *legend updated to Reachable / Intermittent Ping / Timed Out / Not tested yet on 9 tab(s) (166 old yellow → red)*. The new row copies the previous entry's formatting (number and date formats, borders). Pinginator doesn't bump the version number; edit it afterwards if this update deserves a new version.
+
 **Saving.** You choose each time:
 - **Save as a new copy** (the default): `<workbook name>_pinged_<date>.xlsx` in the same folder, or any name and location you pick.
 - **Overwrite the original:** a backup `<workbook name>.bak.xlsx` is saved first. An existing backup is never overwritten; a timestamped name is used instead.
 
-**What's protected.** Only the fill color of the affected IP cells changes. Values, fonts, borders, cell comments, column widths, printer settings and the rest of the file are left untouched. Apart from that, only legend cells change during a legend upgrade. The colors are copied from the workbook's own legend, so they match exactly; a workbook without a legend gets standard green, yellow and light red. Before the file is put in place, Pinginator re-opens the result and checks it. It won't write if:
+**What's protected.** Only the fill color of the affected IP cells changes. Values, fonts, borders, cell comments, column widths, printer settings and the rest of the file are left untouched. Apart from that, only the legend cells (during a legend upgrade) and the new revision-log row change. The colors are copied from the workbook's own legend, so they match exactly; a workbook without a legend gets standard green, yellow and light red. Before the file is put in place, Pinginator re-opens the result and checks it. It won't write if:
 - the workbook is open in Excel (close it first),
 - the workbook changed since the preview was made (open the preview again), or
 - any check fails. In that case the original stays as it was.
@@ -290,7 +299,7 @@ pinginator\
   targets.py             Target list parsing/validation; .txt/.csv loading
   report.py              XLSX / CSV / HTML / TXT reports
   workbook_map.py        Finds IP cells and the color legend in an IP map workbook (read only)
-  workbook_colorizer.py  Previews and applies IP cell colors to a workbook
+  workbook_colorizer.py  Previews and applies IP cell colors (+ legend, Rev Log entry) to a workbook
   settings.py            settings.json load/save
   models.py              Shared data classes
 tests\                   Unit tests (unittest)

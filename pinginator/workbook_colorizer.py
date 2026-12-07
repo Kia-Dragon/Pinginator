@@ -15,6 +15,9 @@ Legend upgrade: a sheet still using the old legend ("Pings correctly" /
 Intermittent Ping / Timed Out / Not tested yet, and its existing yellow IP
 cells (old meaning: ping failed) become red.
 
+Rev Log: if the workbook has a revision-log tab (header "Ver | Date | What was
+changed" or similar), one entry describing the update can be added to it.
+
 Nothing is written until apply_color_plan() is called, and the result is written
 to a temporary file, verified, and only then moved into place.
 """
@@ -30,7 +33,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Sequence
 from xml.sax.saxutils import escape as xml_escape
@@ -40,7 +43,8 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 from .models import PingResult
 from .report import ACCESSIBLE, INTERMITTENT as CAT_INTERMITTENT, summarize_targets
 from .workbook_map import (GREEN, INTERMITTENT, NEW_LEGEND, NOT_TESTED, OLD_FAILED, OLD_REACHABLE, REACHABLE, RED,
-                           TIMED_OUT, WHITE, YELLOW, SheetMap, WorkbookMap, normalize_ip, read_workbook_map)
+                           TIMED_OUT, WHITE, YELLOW, RevLog, SheetMap, WorkbookMap, normalize_ip,
+                           read_workbook_map)
 
 OTHER = "other color"
 SCAN, LEGEND = "Scan result", "Legend update"     # why a cell changes
@@ -66,6 +70,8 @@ _XF_RE = re.compile(r"<xf\b[^>]*?/>|<xf\b[^>]*?>.*?</xf>", re.S)
 _FILL_RE = re.compile(r"<fill\b[^>]*?/>|<fill\b[^>]*?>.*?</fill>", re.S)
 _OPEN_TAG_RE = re.compile(r"^<[^>]*>")
 _S_ATTR_RE = re.compile(r'(<c\b[^>]*?)\ss="\d+"')
+_BUILTIN_DATE_FORMATS = set(range(14, 23)) | set(range(27, 37)) | {45, 46, 47} | set(range(50, 59))
+_EXCEL_EPOCH = date(1899, 12, 30)
 
 
 class WorkbookUpdateError(Exception):
@@ -280,13 +286,42 @@ class _Package:
         self._sheet_xml[sheet] = xml[:m.start()] + _set_attr(m.group(0), "s", str(xf_index)) + xml[m.end():]
         self.modified_sheets.add(sheet)
 
-    def put_cell(self, sheet: str, coord: str, xf_index: int, text: str | None = None) -> None:
-        """Write (replace or create) a cell with a style and optional inline text."""
+    def cell_payload(self, sheet: str, coord: str) -> tuple[str | None, str] | None:
+        """(type attribute, inner XML) of a cell's value, for copying it verbatim; None if empty/missing."""
+        m = _cell_element_re(coord).search(self._sheet(sheet))
+        if m is None or m.group(0).endswith("/>"):
+            return None
+        open_tag = _OPEN_TAG_RE.match(m.group(0)).group(0)
+        inner = m.group(0)[len(open_tag):-len("</c>")]
+        if "<f" in inner:                       # formulas: not copied
+            return None
+        return _get_attr(open_tag, "t"), inner
+
+    def is_date_style(self, xf_index: int) -> bool:
+        tag = _OPEN_TAG_RE.match(self._all_xfs()[xf_index]).group(0)
+        fmt_id = int(_get_attr(tag, "numFmtId") or 0)
+        if fmt_id in _BUILTIN_DATE_FORMATS:
+            return True
+        m = re.search(r'<numFmt\b[^>]*\snumFmtId="%d"[^>]*\sformatCode="([^"]*)"' % fmt_id, self.styles)
+        if not m:
+            return False
+        code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", m.group(1)).lower()
+        return bool(re.search(r"[dmy]", code))
+
+    def put_cell(self, sheet: str, coord: str, xf_index: int, text: str | None = None, *,
+                 number: float | None = None, raw: tuple[str | None, str] | None = None) -> None:
+        """Write (replace or create) a cell with a style and an optional value:
+        inline ``text``, a ``number``, or a ``raw`` (type, inner XML) value copied from another cell."""
         col, row = _split_coord(coord)
-        if text is None:
-            new = f'<c r="{coord}" s="{xf_index}"/>'
-        else:
+        if text is not None:
             new = f'<c r="{coord}" s="{xf_index}" t="inlineStr"><is><t>{xml_escape(text)}</t></is></c>'
+        elif number is not None:
+            new = f'<c r="{coord}" s="{xf_index}"><v>{number!r}</v></c>'
+        elif raw is not None:
+            t_attr = f' t="{raw[0]}"' if raw[0] else ""
+            new = f'<c r="{coord}" s="{xf_index}"{t_attr}>{raw[1]}</c>'
+        else:
+            new = f'<c r="{coord}" s="{xf_index}"/>'
         xml = self._sheet(sheet)
         m = _cell_element_re(coord).search(xml)
         if m:
@@ -375,10 +410,25 @@ class ColorPlan:
     legend_sheets: list[str] = field(default_factory=list)       # sheets whose legend will be upgraded
     source_stamp: tuple[int, int] = (0, 0)                       # (mtime_ns, size) at preview time
     scanned: bool = True                                         # False: legend upgrade only, no results
+    rev_log: RevLog | None = None                                # where a log entry can be added
 
     @property
     def has_work(self) -> bool:
         return bool(self.changes or self.legend_sheets)
+
+    def log_entry_text(self) -> str:
+        """The 'What was changed' text for a Rev Log entry describing this update."""
+        counts = Counter(c.new_state for c in self.changes if c.reason == SCAN)
+        scan = ", ".join(f"{counts[s]} → {s}" for s in (GREEN, YELLOW, RED) if counts[s])
+        legend = ""
+        if self.legend_sheets:
+            legend = (f"to {' / '.join(label for _, label, _ in NEW_LEGEND)} "
+                      f"on {len(self.legend_sheets)} tab(s)")
+            if self.relabeled:
+                legend += f" ({self.relabeled} old yellow → red)"
+        if scan:
+            return f"Ping colors updated by Pinginator: {scan}" + (f"; legend updated {legend}" if legend else "")
+        return f"Legend updated by Pinginator {legend}" if legend else "Ping colors updated by Pinginator"
 
     @property
     def relabeled(self) -> int:
@@ -462,7 +512,7 @@ def plan_color_update(workbook: str | Path, results: Sequence[PingResult]) -> Co
     plan = ColorPlan(workbook=path, changes=[], sheet_order=[s.name for s in wmap.sheets],
                      legend_found={state: state in fill_ids for state in (GREEN, YELLOW, RED)},
                      legend_sheets=[sm.name for sm in upgrade], source_stamp=_stamp(path),
-                     scanned=bool(results))
+                     scanned=bool(results), rev_log=wmap.rev_log)
     found: set[str] = set()
     for sm in wmap.sheets:
         relabel_yellow = sm.legend_style == "old"
@@ -527,6 +577,7 @@ class ApplyResult:
     backup: Path | None
     cells_changed: int
     legend_sheets: int = 0
+    log_row: str | None = None          # e.g. "Rev Log!7" when a revision-log entry was added
 
 
 def lock_file_for(path: Path) -> Path | None:
@@ -592,6 +643,36 @@ def _rewrite_legend(pkg: _Package, sm: SheetMap, fill_ids: dict[str, int]) -> di
     return expected
 
 
+def _write_log_entry(pkg: _Package, log: RevLog, text: str, today: date) -> dict[str, object]:
+    """Add one row to the revision log. Returns {coord: expected value as openpyxl reads it}."""
+    def style_for(col: int) -> int:
+        # Same look as the previous entry; else whatever the (pre-formatted) target cell has.
+        if log.has_entries:
+            xf = pkg.cell_style(log.sheet, log.coord(col, log.last_row), default=-1)
+            if xf != -1:
+                return xf
+        return pkg.cell_style(log.sheet, log.coord(col), default=0)
+
+    expected: dict[str, object] = {}
+    if log.ver_col and log.has_entries:
+        payload = pkg.cell_payload(log.sheet, log.coord(log.ver_col, log.last_row))
+        if payload is not None:                                   # same version as the latest entry
+            pkg.put_cell(log.sheet, log.coord(log.ver_col), style_for(log.ver_col), raw=payload)
+            expected[log.coord(log.ver_col)] = ("same as", log.coord(log.ver_col, log.last_row))
+
+    date_xf = style_for(log.date_col)
+    if pkg.is_date_style(date_xf):
+        pkg.put_cell(log.sheet, log.coord(log.date_col), date_xf, number=(today - _EXCEL_EPOCH).days)
+        expected[log.coord(log.date_col)] = datetime(today.year, today.month, today.day)
+    else:
+        pkg.put_cell(log.sheet, log.coord(log.date_col), date_xf, text=today.isoformat())
+        expected[log.coord(log.date_col)] = today.isoformat()
+
+    pkg.put_cell(log.sheet, log.coord(log.text_col), style_for(log.text_col), text=text)
+    expected[log.coord(log.text_col)] = text
+    return expected
+
+
 def _normalize_sheet(xml: str, drop_cells: set[str]) -> str:
     """Sheet XML minus things a color/legend update may legitimately change."""
     for coord in drop_cells:
@@ -604,47 +685,62 @@ def _normalize_sheet(xml: str, drop_cells: set[str]) -> str:
 
 
 def _verify(src: Path, tmp: Path, plan: ColorPlan, palette: dict[str, tuple], changed_parts: set[str],
-            legend_expected: dict[str, dict[str, tuple[str | None, str | None]]]) -> None:
+            legend_expected: dict[str, dict[str, tuple[str | None, str | None]]],
+            log_sheet: str | None = None, log_expected: dict[str, object] | None = None) -> None:
     from openpyxl import load_workbook
 
+    log_expected = log_expected or {}
     before, after = _Package(src), _Package(tmp)
     if [i.filename for i in before.infos] != [i.filename for i in after.infos]:
         raise WorkbookUpdateError("Verification failed: the file's parts changed.")
     for name, data in before.data.items():
         if name not in changed_parts and after.data[name] != data:
             raise WorkbookUpdateError(f"Verification failed: {name} changed unexpectedly.")
-    for sheet in plan.sheet_order:
-        if before.sheet_parts.get(sheet) in changed_parts:
-            drop = set(legend_expected.get(sheet, {}))
+    for sheet in before.sheet_parts:
+        if before.sheet_parts[sheet] in changed_parts:
+            drop = set(legend_expected.get(sheet, {})) | (set(log_expected) if sheet == log_sheet else set())
             if _normalize_sheet(before._sheet(sheet), drop) != _normalize_sheet(after._sheet(sheet), drop):
                 raise WorkbookUpdateError(f"Verification failed: sheet '{sheet}' content changed.")
     for ch in plan.changes:
         if _state_of(after.cell_fill_key(ch.sheet, ch.coordinate), palette) != ch.new_state:
             raise WorkbookUpdateError(f"Verification failed: {ch.sheet}!{ch.coordinate} is not {ch.new_state}.")
 
+    wanted = {(s, coord) for s, cells in legend_expected.items() for coord in cells}
+    if log_sheet:
+        wanted |= {(log_sheet, coord) for coord in log_expected}
+        wanted |= {(log_sheet, v[1]) for v in log_expected.values() if isinstance(v, tuple)}
+
     def comments_and_values(path: Path):
         wb = load_workbook(path)
         try:
             comments = sum(1 for ws in wb.worksheets for row in ws.iter_rows() for c in row if c.comment)
-            values = {(s, coord): wb[s][coord].value for s, cells in legend_expected.items() for coord in cells}
-            return comments, values
+            return comments, {(s, coord): wb[s][coord].value for s, coord in wanted}
         finally:
             wb.close()
 
     comments_before, _ = comments_and_values(src)
-    comments_after, legend_values = comments_and_values(tmp)
+    comments_after, values = comments_and_values(tmp)
     if comments_before != comments_after:
         raise WorkbookUpdateError("Verification failed: cell comments were not preserved.")
     for sheet, cells in legend_expected.items():
         for coord, (text, color) in cells.items():
-            if text is not None and legend_values[(sheet, coord)] != text:
+            if text is not None and values[(sheet, coord)] != text:
                 raise WorkbookUpdateError(f"Verification failed: legend {sheet}!{coord} is not '{text}'.")
             if color is not None and _state_of(after.cell_fill_key(sheet, coord), palette) != color:
                 raise WorkbookUpdateError(f"Verification failed: legend {sheet}!{coord} is not {color}.")
+    for coord, want in log_expected.items():
+        if isinstance(want, tuple):                       # ("same as", other coord)
+            want = values[(log_sheet, want[1])]
+        if values[(log_sheet, coord)] != want:
+            raise WorkbookUpdateError(f"Verification failed: Rev Log {log_sheet}!{coord} was not written correctly.")
 
 
-def apply_color_plan(plan: ColorPlan, output: str | Path, *, overwrite: bool) -> ApplyResult:
-    """Write the colors (and legend). ``overwrite`` replaces the source after a backup; otherwise ``output`` is new."""
+def apply_color_plan(plan: ColorPlan, output: str | Path, *, overwrite: bool, log_entry: bool = True,
+                     today: date | None = None) -> ApplyResult:
+    """Write the colors (and legend). ``overwrite`` replaces the source after a backup; otherwise ``output`` is new.
+
+    ``log_entry``: also add a row to the workbook's revision-log tab, if it has one.
+    """
     src = Path(plan.workbook)
     out = src if overwrite else Path(output)
     if not overwrite and out.resolve() == src.resolve():
@@ -676,13 +772,17 @@ def apply_color_plan(plan: ColorPlan, output: str | Path, *, overwrite: bool) ->
         raise error
     for sm in upgrade:
         legend_expected[sm.name] = _rewrite_legend(pkg, sm, fill_ids)
+
+    log = wmap.rev_log if log_entry and plan.has_work else None
+    log_expected = _write_log_entry(pkg, log, plan.log_entry_text(), today or date.today()) if log else {}
     changed_parts = set(pkg.changed_parts())
 
     tmp = out.with_name(f".{out.stem}.pinginator-{uuid.uuid4().hex[:8]}.tmp{out.suffix}")
     backup = None
     try:
         pkg.save(tmp)
-        _verify(src, tmp, plan, palette, changed_parts, legend_expected)
+        _verify(src, tmp, plan, palette, changed_parts, legend_expected,
+                log.sheet if log else None, log_expected)
         if overwrite:
             backup = backup_path_for(src)
             shutil.copy2(src, backup)
@@ -690,4 +790,5 @@ def apply_color_plan(plan: ColorPlan, output: str | Path, *, overwrite: bool) ->
     finally:
         if tmp.exists():
             tmp.unlink()
-    return ApplyResult(out, backup, len(plan.changes), len(legend_expected))
+    return ApplyResult(out, backup, len(plan.changes), len(legend_expected),
+                       f"{log.sheet}!{log.next_row}" if log else None)

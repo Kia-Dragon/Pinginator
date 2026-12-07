@@ -514,7 +514,7 @@ class PinginatorApp:
 
     def _update_workbook_colors(self) -> None:
         # Works without scan results too: then only an old-style legend is upgraded.
-        default =self.source_workbook or (Path(self.settings["last_workbook"]) if self.settings.get("last_workbook") else None)
+        default = self.source_workbook or (Path(self.settings["last_workbook"]) if self.settings.get("last_workbook") else None)
         path = filedialog.askopenfilename(
             parent=self.root, title="Choose the workbook to update",
             initialdir=str(default.parent) if default and default.parent.is_dir() else str(app_dir()),
@@ -548,7 +548,11 @@ class PinginatorApp:
         msg = f"Updated {result.cells_changed} IP cell color(s)"
         if result.legend_sheets:
             msg += f" and the legend on {result.legend_sheets} tab(s)"
-        msg += f".\n\nSaved to:\n{result.output}"
+        msg += "."
+        if result.log_row:
+            sheet, row = result.log_row.rsplit("!", 1)
+            msg += f"\nAdded a revision-log entry on the '{sheet}' tab, row {row}."
+        msg += f"\n\nSaved to:\n{result.output}"
         if result.backup:
             msg += f"\n\nBackup of the original:\n{result.backup}"
         self.status_var.set(f"Workbook updated: {result.cells_changed} cell(s) recolored in {result.output.name}.")

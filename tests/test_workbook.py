@@ -3,7 +3,7 @@ import tempfile
 import time
 import unittest
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
@@ -28,7 +28,7 @@ RED_FILL = ("solid", "FFFFC7CE")
 NO_FILL = (None, "00000000")
 
 
-def make_workbook(path: Path, legend: str | None = "old", not_tested: bool = True) -> None:
+def make_workbook(path: Path, legend: str | None = "old", not_tested: bool = True, rev_log: bool = True) -> None:
     """Mimics the HUT02 IP map layout (V1.2): versioned title, block headers, row-4 column headers, two blocks
     with white-filled description cells, legend in M/N, and a trailing "Rev Log" sheet with no IP column.
 
@@ -74,14 +74,20 @@ def make_workbook(path: Path, legend: str | None = "old", not_tested: bool = Tru
     other["A5"] = "10.0.40.9"
     other["B5"] = "RTU-1"
     other["A5"].comment = Comment("Per Stetson", "Engineer")
-    log = wb.create_sheet("Rev Log")
-    log["A1"] = "Revision Log"
-    log.merge_cells("A1:C1")
-    log.append([])
-    log.append(["Ver", "Date", "What was changed"])
-    log.append([1, datetime(2026, 12, 4), "Initial extraction"])
-    log.append([1.1, datetime(2026, 12, 7), "Added 6 more tabs"])
-    log.append([1.2, datetime(2026, 12, 7), "Integrated with Pinginator"])
+    if rev_log:
+        log = wb.create_sheet("Rev Log")
+        log["A1"] = "Revision Log"
+        log.merge_cells("A1:C1")
+        log.append([])
+        log.append(["Ver", "Date", "What was changed"])
+        log.append([1, datetime(2026, 12, 4), "Initial extraction"])
+        log.append([1.1, datetime(2026, 12, 7), "Added 6 more tabs"])
+        log.append([1.2, datetime(2026, 12, 7), "Integrated with Pinginator"])
+        for r in range(4, 7):
+            log[f"A{r}"].number_format = "0.0"
+            log[f"B{r}"].number_format = "mm-dd-yy"
+            for col in "ABC":
+                log[f"{col}{r}"].border = BOX
     wb.save(path)
 
 
@@ -154,6 +160,17 @@ class MapTests(WorkbookTestBase):
         self.assertEqual(log.ip_cells, [])            # "1.1", "1.2" and dates are not IPs; no IP header anyway
         self.assertIsNone(log.legend_style)
 
+    def test_rev_log_detected(self):
+        log = read_workbook_map(self.src).rev_log
+        self.assertEqual((log.sheet, log.header_row, log.ver_col, log.date_col, log.text_col),
+                         ("Rev Log", 3, 1, 2, 3))
+        self.assertEqual((log.last_row, log.next_row, log.last_version), (6, 7, 1.2))
+
+    def test_no_rev_log(self):
+        src = self.dir / "nolog.xlsx"
+        make_workbook(src, rev_log=False)
+        self.assertIsNone(read_workbook_map(src).rev_log)
+
     def test_new_legend_recognized(self):
         src = self.dir / "new.xlsx"
         make_workbook(src, legend="new")
@@ -188,6 +205,9 @@ class PlanTests(WorkbookTestBase):
                                    ("CRAHs", "G5"): ("yellow", "red", LEGEND)})
         self.assertEqual(plan.relabeled, 2)
         self.assertTrue(plan.has_work)
+        self.assertEqual(plan.log_entry_text(),
+                         "Legend updated by Pinginator to Reachable / Intermittent Ping / Timed Out / "
+                         "Not tested yet on 1 tab(s) (2 old yellow → red)")
 
     def test_new_legend_workbook_needs_no_upgrade(self):
         src = self.dir / "new.xlsx"
@@ -232,7 +252,7 @@ class ApplyTests(WorkbookTestBase):
             ("Not tested yet", NO_FILL, "thin"),
             (None, NO_FILL, None),
         ])
-        self.assertEqual(sheet_part(out, "Rev Log"), sheet_part(self.src, "Rev Log"), "Rev Log must be untouched")
+        self.assertEqual(result.log_row, "Rev Log!7")
         self.assertEqual(fill_of(out, "CRAHs", "B6"), ("solid", "FFFFFFFF"), "description fill must be kept")
         wb = load_workbook(out)
         self.assertTrue(wb["CRAHs"]["A6"].font.bold, "font must be kept")
@@ -311,6 +331,79 @@ class ApplyTests(WorkbookTestBase):
         apply_color_plan(plan, out, overwrite=False)
         self.assertEqual(fill_of(out, "CRAHs", "A7"), ("solid", "FFC6EFCE"))
         self.assertEqual(fill_of(out, "RTUs", "A5"), RED_FILL)
+
+
+class RevLogTests(WorkbookTestBase):
+    RESULTS = [res("10.0.40.1", False), res("10.0.40.2", True), res("10.0.40.3", True), res("10.0.40.9", True)]
+    DAY = date(2026, 12, 8)
+
+    def log_rows(self, path, rows=range(4, 10)):
+        wb = load_workbook(path)
+        try:
+            ws = wb["Rev Log"]
+            return [(ws[f"A{r}"].value, ws[f"B{r}"].value, ws[f"C{r}"].value) for r in rows]
+        finally:
+            wb.close()
+
+    def test_entry_added_after_last_row_with_same_formatting(self):
+        out = self.dir / "out.xlsx"
+        result = apply_color_plan(plan_color_update(self.src, self.RESULTS), out, overwrite=False, today=self.DAY)
+        self.assertEqual(result.log_row, "Rev Log!7")
+        rows = self.log_rows(out)
+        self.assertEqual(rows[:3], self.log_rows(self.src)[:3], "existing entries must be unchanged")
+        self.assertEqual(rows[3], (1.2, datetime(2026, 12, 8),
+                                   "Ping colors updated by Pinginator: 3 → green, 1 → red; legend updated to "
+                                   "Reachable / Intermittent Ping / Timed Out / Not tested yet on 1 tab(s) "
+                                   "(1 old yellow → red)"))
+        self.assertEqual(rows[4], (None, None, None))
+        wb = load_workbook(out)
+        ws = wb["Rev Log"]
+        self.assertEqual(ws["A7"].number_format, "0.0")
+        self.assertEqual(ws["B7"].number_format, "mm-dd-yy")
+        self.assertEqual(ws["C7"].border.left.style, "thin")
+        wb.close()
+
+        # A second update goes on the next row.
+        out2 = self.dir / "out2.xlsx"
+        plan2 = plan_color_update(out, [res("10.0.40.1", True)])
+        result2 = apply_color_plan(plan2, out2, overwrite=False, today=self.DAY)
+        self.assertEqual(result2.log_row, "Rev Log!8")
+        self.assertEqual(self.log_rows(out2)[4][2], "Ping colors updated by Pinginator: 1 → green")
+
+    def test_opt_out_leaves_rev_log_untouched(self):
+        out = self.dir / "out.xlsx"
+        result = apply_color_plan(plan_color_update(self.src, self.RESULTS), out, overwrite=False, log_entry=False)
+        self.assertIsNone(result.log_row)
+        self.assertEqual(sheet_part(out, "Rev Log"), sheet_part(self.src, "Rev Log"))
+
+    def test_preformatted_empty_rows_are_filled_in_order(self):
+        wb = load_workbook(self.src)
+        ws = wb["Rev Log"]
+        for r in range(7, 31):                       # like V1.2: bordered, empty rows waiting for entries
+            for col in "ABC":
+                ws[f"{col}{r}"].border = BOX
+        wb.save(self.src)
+        out = self.dir / "out.xlsx"
+        result = apply_color_plan(plan_color_update(self.src, self.RESULTS), out, overwrite=False, today=self.DAY)
+        self.assertEqual(result.log_row, "Rev Log!7")
+        self.assertEqual(self.log_rows(out, [7, 8])[1], (None, None, None))
+
+    def test_text_dates_stay_text(self):
+        wb = load_workbook(self.src)
+        ws = wb["Rev Log"]
+        for r in range(4, 7):
+            ws[f"B{r}"].value = f"2026-12-0{r}"
+            ws[f"B{r}"].number_format = "General"
+        wb.save(self.src)
+        out = self.dir / "out.xlsx"
+        apply_color_plan(plan_color_update(self.src, self.RESULTS), out, overwrite=False, today=self.DAY)
+        self.assertEqual(self.log_rows(out, [7])[0][1], "2026-12-08")
+
+    def test_no_rev_log_tab(self):
+        src = self.dir / "nolog.xlsx"
+        make_workbook(src, rev_log=False)
+        result = apply_color_plan(plan_color_update(src, self.RESULTS), self.dir / "out.xlsx", overwrite=False)
+        self.assertIsNone(result.log_row)
 
 
 if __name__ == "__main__":

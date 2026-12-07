@@ -8,6 +8,9 @@ Layout this understands (and degrades gracefully from):
       current style: Reachable / Intermittent Ping / Timed Out / Not tested yet
       old style:     Pings correctly / Ping not conducted successfully / Not tested yet
 
+  * Optionally a revision-log tab (no IPs) with a header row such as
+    "Ver | Date | What was changed"; Pinginator can add an entry there.
+
 If a sheet has no recognizable IP header, every cell holding just an IP is used.
 Reading only; this module never writes to the workbook.
 """
@@ -96,10 +99,34 @@ class SheetMap:
         return self.legend.get(REACHABLE) or self.legend.get(OLD_REACHABLE)
 
 
+@dataclass(frozen=True)
+class RevLog:
+    """A revision-log table: header row with Date and change-description columns (Ver optional)."""
+    sheet: str
+    header_row: int
+    date_col: int
+    text_col: int
+    ver_col: int | None
+    last_row: int                    # last row holding an entry (== header_row when the log is empty)
+    last_version: object = None      # value of the Ver column in that row, for display
+
+    @property
+    def next_row(self) -> int:
+        return self.last_row + 1
+
+    @property
+    def has_entries(self) -> bool:
+        return self.last_row > self.header_row
+
+    def coord(self, col: int, row: int | None = None) -> str:
+        return f"{get_column_letter(col)}{self.next_row if row is None else row}"
+
+
 @dataclass
 class WorkbookMap:
     path: Path
     sheets: list[SheetMap]
+    rev_log: RevLog | None = None
 
     @property
     def total_ips(self) -> int:
@@ -165,6 +192,45 @@ def _read_legend(ws, sm: SheetMap, label_cells: list[tuple[str, int, int]]) -> N
                 sm.legend_conflicts.append(coord)
 
 
+_REV_VER_HEADERS = {"ver", "version", "rev", "revision", "rev #", "rev no", "version #"}
+_REV_TEXT_HEADERS = {"description", "notes", "comments", "comment", "details", "summary", "remarks"}
+
+
+def _rev_header_kind(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower().rstrip(":.").strip()
+    if text in _REV_VER_HEADERS:
+        return "ver"
+    if text.startswith("date"):
+        return "date"
+    if "change" in text or text in _REV_TEXT_HEADERS:
+        return "text"
+    return None
+
+
+def _read_rev_log(ws) -> RevLog | None:
+    """Find a revision-log header (Date + change description, Ver optional) in the first rows."""
+    for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, HEADER_SCAN_ROWS)):
+        cols: dict[str, int] = {}
+        for cell in row:
+            kind = _rev_header_kind(cell.value)
+            if kind and kind not in cols:
+                cols[kind] = cell.column
+        if "date" not in cols or "text" not in cols:
+            continue
+        header = row[0].row
+        watched = [c for c in (cols.get("ver"), cols["date"], cols["text"]) if c]
+        last = header
+        for r in range(header + 1, ws.max_row + 1):
+            if any(ws.cell(r, c).value not in (None, "") for c in watched):
+                last = r
+        ver_col = cols.get("ver")
+        last_version = ws.cell(last, ver_col).value if ver_col and last > header else None
+        return RevLog(ws.title, header, cols["date"], cols["text"], ver_col, last, last_version)
+    return None
+
+
 def read_workbook_map(path: str | Path) -> WorkbookMap:
     from openpyxl import load_workbook
 
@@ -172,6 +238,7 @@ def read_workbook_map(path: str | Path) -> WorkbookMap:
     wb = load_workbook(path, data_only=True)
     try:
         sheets: list[SheetMap] = []
+        rev_log: RevLog | None = None
         for ws in wb.worksheets:
             sm = SheetMap(ws.title)
             ip_columns = _find_ip_columns(ws)
@@ -195,7 +262,9 @@ def read_workbook_map(path: str | Path) -> WorkbookMap:
             # Reading order: left block top-to-bottom, then right block.
             sm.ip_cells.sort(key=lambda c: (c.column, c.row))
             _read_legend(ws, sm, label_cells)
+            if rev_log is None and not sm.ip_cells:
+                rev_log = _read_rev_log(ws)
             sheets.append(sm)
-        return WorkbookMap(path, sheets)
+        return WorkbookMap(path, sheets, rev_log)
     finally:
         wb.close()
