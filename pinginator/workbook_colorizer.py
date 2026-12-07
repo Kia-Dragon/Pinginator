@@ -9,11 +9,15 @@ zip of XML parts, so instead we:
   * append any needed styles / fills to xl/styles.xml (existing entries untouched),
   * copy every other part of the package unchanged.
 
-Colors:      Reachable = green, Intermittent Ping = yellow, Timed Out = red.
+Colors:  Reachable = green (replied first time, every check),
+         Intermittent Ping = yellow (needed the retry, or missed some loops),
+         No Response = red (never replied).
+         PC-side failures (General Failure / Transmit Failed / Error) never recolor a cell.
 Legend upgrade: a sheet still using the old legend ("Pings correctly" /
 "Ping not conducted successfully") gets the 4-row legend Reachable /
-Intermittent Ping / Timed Out / Not tested yet, and its existing yellow IP
-cells (old meaning: ping failed) become red.
+Intermittent Ping / No Response / Not tested yet, and its existing yellow IP
+cells (old meaning: ping failed) become red.  A legend that says "Timed Out"
+(V1.2) only has that label renamed to "No Response".
 
 Rev Log: if the workbook has a revision-log tab (header "Ver | Date | What was
 changed" or similar), one entry describing the update can be added to it.
@@ -41,10 +45,11 @@ from xml.sax.saxutils import escape as xml_escape
 from openpyxl.utils import column_index_from_string, get_column_letter
 
 from .models import PingResult
-from .report import ACCESSIBLE, INTERMITTENT as CAT_INTERMITTENT, summarize_targets
-from .workbook_map import (GREEN, INTERMITTENT, NEW_LEGEND, NOT_TESTED, OLD_FAILED, OLD_REACHABLE, REACHABLE, RED,
-                           TIMED_OUT, WHITE, YELLOW, RevLog, SheetMap, WorkbookMap, normalize_ip,
-                           read_workbook_map)
+from .pinger import LOCAL_ERROR_STATUSES
+from .report import summarize_targets
+from .workbook_map import (GREEN, INTERMITTENT, NEW_LEGEND, NO_RESPONSE, NO_RESPONSE_LABEL, NOT_TESTED, OLD_FAILED,
+                           OLD_REACHABLE, REACHABLE, RED, TIMED_OUT, WHITE, YELLOW, RevLog, SheetMap, WorkbookMap,
+                           normalize_ip, read_workbook_map)
 
 OTHER = "other color"
 SCAN, LEGEND = "Scan result", "Legend update"     # why a cell changes
@@ -58,7 +63,8 @@ _DEFAULT_FILLS = {
          '<bgColor indexed="64"/></patternFill></fill>',
 }
 # Which legend swatch defines each color (first found wins).
-_SWATCH_SOURCES = {GREEN: (REACHABLE, OLD_REACHABLE), YELLOW: (INTERMITTENT, OLD_FAILED), RED: (TIMED_OUT,)}
+_SWATCH_SOURCES = {GREEN: (REACHABLE, OLD_REACHABLE), YELLOW: (INTERMITTENT, OLD_FAILED),
+                   RED: (NO_RESPONSE, TIMED_OUT)}
 
 _NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _NS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -411,6 +417,11 @@ class ColorPlan:
     source_stamp: tuple[int, int] = (0, 0)                       # (mtime_ns, size) at preview time
     scanned: bool = True                                         # False: legend upgrade only, no results
     rev_log: RevLog | None = None                                # where a log entry can be added
+    legend_old_sheets: list[str] = field(default_factory=list)   # subset of legend_sheets: full 4-row rewrite
+    local_error_ips: list[str] = field(default_factory=list)     # only PC-side errors: left unchanged
+    local_error_cells: int = 0
+    non_ip_cells: list[str] = field(default_factory=list)        # "Sheet!G7 'see note'"
+    warnings: list[str] = field(default_factory=list)            # shown prominently before Apply
 
     @property
     def has_work(self) -> bool:
@@ -476,14 +487,36 @@ def _state_of(key: tuple, palette: dict[str, tuple]) -> str:
     return WHITE if _is_white(key) else OTHER
 
 
-def desired_states(results: Sequence[PingResult]) -> dict[str, str]:
-    """IP -> green (Accessible every time), yellow (Intermittent) or red (Not Accessible)."""
-    out = {}
-    for s in summarize_targets(results):
+def classify_results(results: Sequence[PingResult]) -> tuple[dict[str, str], list[str]]:
+    """IP -> desired color, plus the IPs whose only results were PC-side errors (to be left unchanged).
+
+    green  = replied first time on every check
+    yellow = replied, but needed the retry at least once or missed some loops
+    red    = never replied (No Response)
+    General Failure / Transmit Failed / Error results are ignored: they say nothing about the target.
+    """
+    usable = [r for r in results if r.status not in LOCAL_ERROR_STATUSES]
+    out: dict[str, str] = {}
+    for s in summarize_targets(usable):
         ip = normalize_ip(s.target)
-        if ip is not None:
-            out[ip] = GREEN if s.category == ACCESSIBLE else (YELLOW if s.category == CAT_INTERMITTENT else RED)
-    return out
+        if ip is None:
+            continue
+        if s.replies == 0:
+            out[ip] = RED
+        elif s.replies == s.pings and s.needed_retry == 0:
+            out[ip] = GREEN
+        else:
+            out[ip] = YELLOW
+    local_only: list[str] = []
+    for s in summarize_targets([r for r in results if r.status in LOCAL_ERROR_STATUSES]):
+        ip = normalize_ip(s.target)
+        if ip is not None and ip not in out and ip not in local_only:
+            local_only.append(ip)
+    return out, local_only
+
+
+def desired_states(results: Sequence[PingResult]) -> dict[str, str]:
+    return classify_results(results)[0]
 
 
 def _legend_conflict_error(sheets: Sequence[SheetMap]) -> WorkbookUpdateError | None:
@@ -502,26 +535,35 @@ def plan_color_update(workbook: str | Path, results: Sequence[PingResult]) -> Co
     pkg = _Package(path)
     fill_ids = _palette_fill_ids(pkg, wmap)
     palette = _palette_keys(pkg, fill_ids)
-    wanted = desired_states(results)
+    wanted, local_only = classify_results(results)
+    local_set = set(local_only)
 
     upgrade = [sm for sm in wmap.sheets if sm.legend_style == "old"]
     error = _legend_conflict_error(upgrade)
     if error:
         raise error
+    legend_sheets = [sm.name for sm in wmap.sheets if sm.legend_style in ("old", "relabel")]
 
     plan = ColorPlan(workbook=path, changes=[], sheet_order=[s.name for s in wmap.sheets],
                      legend_found={state: state in fill_ids for state in (GREEN, YELLOW, RED)},
-                     legend_sheets=[sm.name for sm in upgrade], source_stamp=_stamp(path),
-                     scanned=bool(results), rev_log=wmap.rev_log)
+                     legend_sheets=legend_sheets, legend_old_sheets=[sm.name for sm in upgrade],
+                     source_stamp=_stamp(path), scanned=bool(results), rev_log=wmap.rev_log)
     found: set[str] = set()
     for sm in wmap.sheets:
         relabel_yellow = sm.legend_style == "old"
+        plan.non_ip_cells.extend(f"{sm.name}!{coord} '{text[:40]}'" for coord, text in sm.non_ip_cells)
         for cell in sm.ip_cells:
             current = _state_of(pkg.cell_fill_key(sm.name, cell.coordinate), palette)
             want, reason = wanted.get(cell.ip), SCAN
             if want is None:
                 if relabel_yellow and current == YELLOW:
-                    want, reason = RED, LEGEND      # old "Ping not conducted successfully" = Timed Out
+                    want, reason = RED, LEGEND      # old "Ping not conducted successfully" = No Response
+                    if cell.ip in local_set:
+                        found.add(cell.ip)          # still report the PC-side error
+                elif cell.ip in local_set:
+                    plan.local_error_cells += 1     # PC-side error only: left exactly as it is
+                    found.add(cell.ip)
+                    continue
                 else:
                     plan.not_pinged += 1            # left exactly as it is
                     continue
@@ -532,8 +574,29 @@ def plan_color_update(workbook: str | Path, results: Sequence[PingResult]) -> Co
             else:
                 plan.changes.append(CellChange(sm.name, cell.coordinate, cell.ip, cell.description,
                                                current, want, reason))
-    plan.not_in_workbook = [ip for ip in wanted if ip not in found]
+    plan.not_in_workbook = [ip for ip in list(wanted) + local_only if ip not in found]
+    plan.local_error_ips = [ip for ip in local_only if ip in found]
+    plan.warnings = _warnings(results, wanted, found, plan)
     return plan
+
+
+def _warnings(results: Sequence[PingResult], wanted: dict[str, str], found: set[str], plan: ColorPlan) -> list[str]:
+    out = []
+    local = sum(1 for r in results if r.status in LOCAL_ERROR_STATUSES)
+    if local and local * 2 >= len(results):
+        out.append(f"{local} of {len(results)} pings failed because of a problem on this PC (General Failure / "
+                   "Transmit Failed / Error). Those IPs are left unchanged. Check this PC's network "
+                   "connection and run the scan again.")
+    pinged = [wanted[ip] for ip in found if ip in wanted]
+    if len(pinged) >= 5 and all(state == RED for state in pinged):
+        to_red = sum(1 for c in plan.changes if c.reason == SCAN and c.new_state == RED)
+        out.append(f"Nothing replied in this run ({len(pinged)} workbook IPs pinged). Is this PC on the right "
+                   f"network/VLAN or VPN? Applying will mark {to_red} cell(s) red (No Response).")
+    return out
+
+
+def _shown(items: Sequence[str], limit: int = 8) -> str:
+    return ", ".join(items[:limit]) + (" …" if len(items) > limit else "")
 
 
 def summary_lines(plan: ColorPlan) -> list[str]:
@@ -541,8 +604,13 @@ def summary_lines(plan: ColorPlan) -> list[str]:
     if plan.legend_sheets:
         lines.append(f"Legend updated on {len(plan.legend_sheets)} tab(s) to: "
                      + " / ".join(label for _, label, _ in NEW_LEGEND))
-        lines.append(f"Existing yellow IP cells changed to red (old \"Ping not conducted successfully\" "
-                     f"= Timed Out): {plan.relabeled}")
+        renamed = len(plan.legend_sheets) - len(plan.legend_old_sheets)
+        if renamed:
+            lines.append(f"Label \"Timed Out\" renamed \"{NO_RESPONSE_LABEL}\" on {renamed} tab(s); "
+                         "cell colors stay as they are")
+        if plan.legend_old_sheets:
+            lines.append(f"Existing yellow IP cells changed to red (old \"Ping not conducted successfully\" "
+                         f"= {NO_RESPONSE_LABEL}): {plan.relabeled}")
     by_sheet = plan.by_sheet()
     for sheet in plan.sheet_order:
         counter = by_sheet.get(sheet)
@@ -557,12 +625,18 @@ def summary_lines(plan: ColorPlan) -> list[str]:
         lines.append(f"Not pinged in this run (left unchanged): {plan.not_pinged}")
     else:
         lines.append(f"No scan results used — other IP cells left unchanged: {plan.not_pinged}")
+    if plan.local_error_ips:
+        lines.append(f"Not updated, problem on this PC (General Failure / Transmit Failed / Error): "
+                     f"{len(plan.local_error_ips)} IP(s) ({_shown(plan.local_error_ips)})")
     if plan.not_in_workbook:
-        shown = ", ".join(plan.not_in_workbook[:8]) + (" …" if len(plan.not_in_workbook) > 8 else "")
-        lines.append(f"Pinged but not found in this workbook: {len(plan.not_in_workbook)} ({shown})")
-    used = {c.new_state for c in plan.changes} | ({GREEN, YELLOW, RED} if plan.legend_sheets else set())
+        lines.append(f"Pinged but not found in this workbook: {len(plan.not_in_workbook)} "
+                     f"({_shown(plan.not_in_workbook)})")
+    if plan.non_ip_cells:
+        lines.append(f"Cells in IP columns that aren't plain IPs (left alone): {len(plan.non_ip_cells)} "
+                     f"({_shown(plan.non_ip_cells, 5)})")
+    used = {c.new_state for c in plan.changes} | ({GREEN, YELLOW, RED} if plan.legend_old_sheets else set())
     missing = [s for s, ok in plan.legend_found.items() if not ok and s in used
-               and not (s == RED and plan.legend_sheets)]      # the upgrade adds the red swatch itself
+               and not (s == RED and plan.legend_old_sheets)]      # the upgrade adds the red swatch itself
     if missing:
         lines.append(f"Note: no legend swatch found for {', '.join(missing)}; a standard color will be used.")
     return lines
@@ -641,6 +715,13 @@ def _rewrite_legend(pkg: _Package, sm: SheetMap, fill_ids: dict[str, int]) -> di
         expected[swatch] = (None, color)
         expected[text] = (label, None)
     return expected
+
+
+def _rename_legend_label(pkg: _Package, sm: SheetMap) -> dict[str, tuple[str | None, str | None]]:
+    """'Timed Out' -> 'No Response' in place (same cell style); nothing else on the sheet changes."""
+    entry = sm.legend[TIMED_OUT]
+    pkg.put_cell(sm.name, entry.text, pkg.cell_style(sm.name, entry.text), text=NO_RESPONSE_LABEL)
+    return {entry.text: (NO_RESPONSE_LABEL, None)}
 
 
 def _write_log_entry(pkg: _Package, log: RevLog, text: str, today: date) -> dict[str, object]:
@@ -764,14 +845,18 @@ def apply_color_plan(plan: ColorPlan, output: str | Path, *, overwrite: bool, lo
         pkg.set_cell_style(ch.sheet, ch.coordinate, new_xf)
 
     legend_expected: dict[str, dict[str, tuple[str | None, str | None]]] = {}
-    upgrade = [wmap.sheet(name) for name in plan.legend_sheets]
-    if any(sm.legend_style != "old" for sm in upgrade):
+    legend = [wmap.sheet(name) for name in plan.legend_sheets]
+    expected_style = {name: "old" for name in plan.legend_old_sheets}
+    if any(sm.legend_style != expected_style.get(sm.name, "relabel") for sm in legend):
         raise WorkbookUpdateError(f"{src.name} has changed since the preview was made. Open the preview again.")
-    error = _legend_conflict_error(upgrade)
+    error = _legend_conflict_error([sm for sm in legend if sm.legend_style == "old"])
     if error:
         raise error
-    for sm in upgrade:
-        legend_expected[sm.name] = _rewrite_legend(pkg, sm, fill_ids)
+    for sm in legend:
+        if sm.legend_style == "old":
+            legend_expected[sm.name] = _rewrite_legend(pkg, sm, fill_ids)
+        else:
+            legend_expected[sm.name] = _rename_legend_label(pkg, sm)
 
     log = wmap.rev_log if log_entry and plan.has_work else None
     log_expected = _write_log_entry(pkg, log, plan.log_entry_text(), today or date.today()) if log else {}

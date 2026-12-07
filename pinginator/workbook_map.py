@@ -5,8 +5,9 @@ Layout this understands (and degrades gracefully from):
     "IP" as a word in the header text, e.g. "PLC IP Address", "Field Server IP".
   * Data rows below that header. Only cells whose whole value is an IP address count.
   * A legend: a colored swatch cell immediately left of each label.
-      current style: Reachable / Intermittent Ping / Timed Out / Not tested yet
-      old style:     Pings correctly / Ping not conducted successfully / Not tested yet
+      current style:  Reachable / Intermittent Ping / No Response / Not tested yet
+      relabel style:  Reachable / Intermittent Ping / Timed Out / Not tested yet  (V1.2; only the label changes)
+      old style:      Pings correctly / Ping not conducted successfully / Not tested yet
 
   * Optionally a revision-log tab (no IPs) with a header row such as
     "Ver | Date | What was changed"; Pinginator can add an entry there.
@@ -31,11 +32,13 @@ _IP_HEADER_RE = re.compile(r"\bIP\b")
 GREEN, YELLOW, RED, WHITE = "green", "yellow", "red", "white"
 
 # Legend entry kinds
-REACHABLE, INTERMITTENT, TIMED_OUT, NOT_TESTED = "reachable", "intermittent", "timed_out", "not_tested"
+REACHABLE, INTERMITTENT, NO_RESPONSE, NOT_TESTED = "reachable", "intermittent", "no_response", "not_tested"
+TIMED_OUT = "timed_out"                                  # earlier label for the red row (V1.2)
 OLD_REACHABLE, OLD_FAILED = "old_reachable", "old_failed"
 LEGEND_LABELS = {
     "reachable": REACHABLE,
     "intermittent ping": INTERMITTENT,
+    "no response": NO_RESPONSE,
     "timed out": TIMED_OUT,
     "not tested yet": NOT_TESTED,
     "pings correctly": OLD_REACHABLE,
@@ -45,9 +48,10 @@ LEGEND_LABELS = {
 NEW_LEGEND = (
     (REACHABLE, "Reachable", GREEN),
     (INTERMITTENT, "Intermittent Ping", YELLOW),
-    (TIMED_OUT, "Timed Out", RED),
+    (NO_RESPONSE, "No Response", RED),
     (NOT_TESTED, "Not tested yet", WHITE),
 )
+NO_RESPONSE_LABEL = "No Response"
 LEGEND_ROWS = len(NEW_LEGEND)
 
 
@@ -83,14 +87,15 @@ class SheetMap:
     ip_cells: list[IpCell] = field(default_factory=list)
     legend: dict[str, LegendEntry] = field(default_factory=dict)   # kind -> entry
     legend_conflicts: list[str] = field(default_factory=list)      # non-legend cells in the 4-row legend area
+    non_ip_cells: list[tuple[str, str]] = field(default_factory=list)   # (coord, text) in IP columns, not an IP
 
     @property
     def legend_style(self) -> str | None:
-        """'old' (needs upgrading), 'new', or None (no legend found)."""
+        """'old' (full upgrade), 'relabel' (only "Timed Out" -> "No Response"), 'new', or None (no legend)."""
         if OLD_REACHABLE in self.legend or OLD_FAILED in self.legend:
             return "old"
         if REACHABLE in self.legend:
-            return "new"
+            return "relabel" if TIMED_OUT in self.legend else "new"
         return None
 
     @property
@@ -192,7 +197,28 @@ def _read_legend(ws, sm: SheetMap, label_cells: list[tuple[str, int, int]]) -> N
                 sm.legend_conflicts.append(coord)
 
 
-_REV_VER_HEADERS = {"ver", "version", "rev", "revision", "rev #", "rev no", "version #"}
+def _non_ip_after_header(ip_columns: dict[int, int], header_rows: dict[int, list[int]], ip_cells: list[IpCell],
+                         candidates: list[tuple[int, int, str, str]]) -> list[tuple[str, str]]:
+    """Text cells in columns holding IPs, below the real column header (the last "IP" row above the first IP).
+
+    A title such as "Site IP Map" in A1 also mentions IP; block headings between it and the
+    real header ("DATA HALL 1 - VLAN 40") must not be reported.
+    """
+    first_ip: dict[int, int] = {}
+    for c in ip_cells:
+        first_ip[c.column] = min(first_ip.get(c.column, c.row), c.row)
+    start: dict[int, int] = {}
+    for col, first_header in ip_columns.items():
+        rows = [first_header] + header_rows.get(col, [])
+        limit = first_ip.get(col)
+        before = [r for r in rows if limit is None or r < limit]
+        start[col] = max(before) if before else first_header
+    # Only columns that really hold IPs: text such as "RIO (IP 1 of 2)" or "this IP list" in a
+    # description or Rev Log column also mentions IP.
+    return [(coord, text) for row, col, coord, text in candidates if col in first_ip and row > start[col]]
+
+
+_REV_VER_HEADERS ={"ver", "version", "rev", "revision", "rev #", "rev no", "version #"}
 _REV_TEXT_HEADERS = {"description", "notes", "comments", "comment", "details", "summary", "remarks"}
 
 
@@ -243,6 +269,8 @@ def read_workbook_map(path: str | Path) -> WorkbookMap:
             sm = SheetMap(ws.title)
             ip_columns = _find_ip_columns(ws)
             label_cells: list[tuple[str, int, int]] = []     # (kind, row, column of the label)
+            header_rows: dict[int, list[int]] = {}           # later rows in an IP column that mention "IP"
+            non_ip: list[tuple[int, int, str, str]] = []     # (row, col, coord, text)
             for row in ws.iter_rows():
                 for cell in row:
                     value = cell.value
@@ -252,6 +280,13 @@ def read_workbook_map(path: str | Path) -> WorkbookMap:
                             label_cells.append((kind, cell.row, cell.column))
                     ip = normalize_ip(value)
                     if ip is None:
+                        header_row = ip_columns.get(cell.column)
+                        if header_row is not None and cell.row > header_row and value is not None:
+                            text = str(value).strip()
+                            if _IP_HEADER_RE.search(text):
+                                header_rows.setdefault(cell.column, []).append(cell.row)
+                            elif text and text.lower() not in LEGEND_LABELS:
+                                non_ip.append((cell.row, cell.column, cell.coordinate, text))
                         continue
                     if ip_columns:
                         header_row = ip_columns.get(cell.column)
@@ -261,6 +296,7 @@ def read_workbook_map(path: str | Path) -> WorkbookMap:
                                               _describe(ws, cell.row, cell.column)))
             # Reading order: left block top-to-bottom, then right block.
             sm.ip_cells.sort(key=lambda c: (c.column, c.row))
+            sm.non_ip_cells = _non_ip_after_header(ip_columns, header_rows, sm.ip_cells, non_ip)
             _read_legend(ws, sm, label_cells)
             if rev_log is None and not sm.ip_cells:
                 rev_log = _read_rev_log(ws)

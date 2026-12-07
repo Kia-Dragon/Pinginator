@@ -59,8 +59,9 @@ def make_workbook(path: Path, legend: str | None = "old", not_tested: bool = Tru
         entries = [(GREEN, "Pings correctly"), (YELLOW, "Ping not conducted successfully")]
         if not_tested:
             entries.append((None, "Not tested yet"))
-    elif legend == "new":
-        entries = [(GREEN, "Reachable"), (YELLOW, "Intermittent Ping"), (RED_NEW, "Timed Out"), (None, "Not tested yet")]
+    elif legend in ("new", "v12"):
+        red_label = "No Response" if legend == "new" else "Timed Out"
+        entries = [(GREEN, "Reachable"), (YELLOW, "Intermittent Ping"), (RED_NEW, red_label), (None, "Not tested yet")]
     else:
         entries = []
     for i, (fill, label) in enumerate(entries, start=7):
@@ -102,9 +103,9 @@ def sheet_part(path, title):
         return z.read(f"xl/worksheets/sheet{index}.xml")
 
 
-def res(ip, ok, loop=1):
-    return PingResult(loop, 1, ip, ip, ok, "Reachable" if ok else "Timed Out", 1 if ok else 2,
-                      1.0 if ok else None, datetime(2026, 12, 7, 12, 0, 0))
+def res(ip, ok, loop=1, status=None, attempts=None):
+    return PingResult(loop, 1, ip, ip, ok, status or ("Reachable" if ok else "Timed Out"),
+                      attempts or (1 if ok else 2), 1.0 if ok else None, datetime(2026, 12, 7, 12, 0, 0))
 
 
 def fill_of(path, sheet, coord):
@@ -176,7 +177,23 @@ class MapTests(WorkbookTestBase):
         make_workbook(src, legend="new")
         crahs = read_workbook_map(src).sheet("CRAHs")
         self.assertEqual(crahs.legend_style, "new")
-        self.assertEqual(crahs.legend["timed_out"].swatch, "M9")
+        self.assertEqual(crahs.legend["no_response"].swatch, "M9")
+
+    def test_v12_legend_needs_relabel_only(self):
+        src = self.dir / "v12.xlsx"
+        make_workbook(src, legend="v12")
+        crahs = read_workbook_map(src).sheet("CRAHs")
+        self.assertEqual(crahs.legend_style, "relabel")
+        self.assertEqual(crahs.legend["timed_out"].text, "N9")
+
+    def test_non_ip_text_in_ip_columns(self):
+        wb = load_workbook(self.src)
+        wb["CRAHs"]["B8"] = "Spare RIO (IP 1 of 2)"        # "IP" in a description column: still not an IP column
+        wb["Rev Log"]["C6"] = "Integrated this IP list with Pinginator"
+        wb.save(self.src)
+        wmap = read_workbook_map(self.src)
+        self.assertEqual(wmap.sheet("CRAHs").non_ip_cells, [("G7", "see note")])   # titles, headings excluded
+        self.assertEqual(wmap.sheet("Rev Log").non_ip_cells, [])
 
 
 class PlanTests(WorkbookTestBase):
@@ -206,7 +223,7 @@ class PlanTests(WorkbookTestBase):
         self.assertEqual(plan.relabeled, 2)
         self.assertTrue(plan.has_work)
         self.assertEqual(plan.log_entry_text(),
-                         "Legend updated by Pinginator to Reachable / Intermittent Ping / Timed Out / "
+                         "Legend updated by Pinginator to Reachable / Intermittent Ping / No Response / "
                          "Not tested yet on 1 tab(s) (2 old yellow → red)")
 
     def test_new_legend_workbook_needs_no_upgrade(self):
@@ -216,6 +233,54 @@ class PlanTests(WorkbookTestBase):
         self.assertEqual(plan.legend_sheets, [])
         self.assertEqual(plan.changes, [])                  # yellow there means intermittent: left alone
         self.assertFalse(plan.has_work)
+
+    def test_v12_legend_is_renamed_without_touching_cells(self):
+        src = self.dir / "v12.xlsx"
+        make_workbook(src, legend="v12")
+        plan = plan_color_update(src, [])
+        self.assertEqual(plan.legend_sheets, ["CRAHs"])
+        self.assertEqual(plan.legend_old_sheets, [])
+        self.assertEqual(plan.changes, [])                  # yellow means intermittent there: left alone
+        self.assertTrue(plan.has_work)
+        self.assertTrue(any('renamed "No Response"' in line for line in summary_lines(plan)))
+
+    def test_reply_only_on_retry_is_yellow(self):
+        plan = plan_color_update(self.src, [res("10.0.40.1", True, attempts=2),     # green -> yellow
+                                            res("10.0.40.3", True)])                # white -> green
+        changes = {c.coordinate: (c.old_state, c.new_state) for c in plan.changes if c.reason == SCAN}
+        self.assertEqual(changes, {"A5": ("green", "yellow"), "A7": ("white", "green")})
+
+    def test_pc_side_errors_leave_cells_unchanged(self):
+        results = [res("10.0.40.1", False, status="General Failure", attempts=2),
+                   res("10.0.40.2", False, status="Transmit Failed", attempts=2),
+                   res("10.0.40.3", False, status="Error", attempts=2),
+                   res("10.0.40.9", True),
+                   # a mix: the PC-side failure is ignored, the real reply counts
+                   res("10.0.60.2", False, status="General Failure"), res("10.0.60.2", True, loop=2)]
+        plan = plan_color_update(self.src, results)
+        scan = {c.coordinate: c.new_state for c in plan.changes if c.reason == SCAN}
+        self.assertEqual(scan, {"A5": "green", "G6": "green"})       # RTUs!A5 and CRAHs!G6
+        self.assertEqual(plan.local_error_ips, ["10.0.40.1", "10.0.40.2", "10.0.40.3"])
+        self.assertEqual(plan.local_error_cells, 2)     # A6 is old yellow: the legend upgrade still makes it red
+        self.assertEqual(plan.not_in_workbook, [])
+        self.assertEqual(len(plan.warnings), 1)
+        self.assertIn("problem on this PC", plan.warnings[0])
+        self.assertTrue(any(line.startswith("Not updated, problem on this PC") for line in summary_lines(plan)))
+
+    def test_nothing_replied_warning(self):
+        ips = ["10.0.40.1", "10.0.40.2", "10.0.40.3", "10.0.60.1", "10.0.60.2"]
+        plan = plan_color_update(self.src, [res(ip, False) for ip in ips])
+        self.assertEqual(len(plan.warnings), 1)
+        self.assertIn("Nothing replied", plan.warnings[0])
+        self.assertIn("mark 5 cell(s) red", plan.warnings[0])
+        # Fewer than 5 IPs, or any reply: no warning.
+        self.assertEqual(plan_color_update(self.src, [res(ip, False) for ip in ips[:4]]).warnings, [])
+        self.assertEqual(plan_color_update(self.src, [res(ip, False) for ip in ips[:4]]
+                                           + [res(ips[4], True)]).warnings, [])
+
+    def test_non_ip_cells_listed_in_summary(self):
+        lines = summary_lines(plan_color_update(self.src, []))
+        self.assertIn("Cells in IP columns that aren't plain IPs (left alone): 1 (CRAHs!G7 'see note')", lines)
 
     def test_refuses_to_overwrite_cells_in_legend_area(self):
         wb = load_workbook(self.src)
@@ -248,7 +313,7 @@ class ApplyTests(WorkbookTestBase):
         self.assertEqual(legend_of(out), [
             ("Reachable", GREEN_FILL, "thin"),
             ("Intermittent Ping", YELLOW_FILL, "thin"),
-            ("Timed Out", RED_FILL, "thin"),
+            ("No Response", RED_FILL, "thin"),
             ("Not tested yet", NO_FILL, "thin"),
             (None, NO_FILL, None),
         ])
@@ -278,7 +343,7 @@ class ApplyTests(WorkbookTestBase):
         out = self.dir / "two_row_out.xlsx"
         apply_color_plan(plan_color_update(src, []), out, overwrite=False)
         self.assertEqual([row[0] for row in legend_of(out)],
-                         ["Reachable", "Intermittent Ping", "Timed Out", "Not tested yet", None])
+                         ["Reachable", "Intermittent Ping", "No Response", "Not tested yet", None])
         self.assertEqual(legend_of(out)[3], ("Not tested yet", NO_FILL, "thin"))
 
     def test_overwrite_makes_backup(self):
@@ -314,6 +379,23 @@ class ApplyTests(WorkbookTestBase):
         plan = plan_color_update(self.src, self.RESULTS)
         with self.assertRaises(WorkbookUpdateError):
             apply_color_plan(plan, self.src, overwrite=False)
+
+    def test_v12_label_rename_applied(self):
+        src = self.dir / "v12.xlsx"
+        make_workbook(src, legend="v12")
+        out = self.dir / "v12_out.xlsx"
+        result = apply_color_plan(plan_color_update(src, []), out, overwrite=False)
+        self.assertEqual(result.cells_changed, 0)
+        self.assertEqual(result.legend_sheets, 1)
+        self.assertEqual(legend_of(out), [
+            ("Reachable", GREEN_FILL, "thin"),
+            ("Intermittent Ping", YELLOW_FILL, "thin"),
+            ("No Response", ("solid", "FFFF9999"), "thin"),          # the workbook's own red swatch kept
+            ("Not tested yet", NO_FILL, "thin"),
+            (None, NO_FILL, None),
+        ])
+        self.assertEqual(fill_of(out, "CRAHs", "G5"), YELLOW_FILL)   # intermittent cells untouched
+        self.assertFalse(plan_color_update(out, []).has_work)
 
     def test_new_legend_red_swatch_is_used(self):
         src = self.dir / "new.xlsx"
@@ -353,7 +435,7 @@ class RevLogTests(WorkbookTestBase):
         self.assertEqual(rows[:3], self.log_rows(self.src)[:3], "existing entries must be unchanged")
         self.assertEqual(rows[3], (1.2, datetime(2026, 12, 8),
                                    "Ping colors updated by Pinginator: 3 → green, 1 → red; legend updated to "
-                                   "Reachable / Intermittent Ping / Timed Out / Not tested yet on 1 tab(s) "
+                                   "Reachable / Intermittent Ping / No Response / Not tested yet on 1 tab(s) "
                                    "(1 old yellow → red)"))
         self.assertEqual(rows[4], (None, None, None))
         wb = load_workbook(out)

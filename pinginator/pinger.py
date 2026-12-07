@@ -24,6 +24,9 @@ from typing import Callable
 RETRIES = 1            # Extra attempts after a failed ping
 RETRY_DELAY_S = 2.0    # Short pause before the retry
 
+# Failures caused by this PC (no network, adapter down, ping.exe missing), not by the target.
+LOCAL_ERROR_STATUSES = frozenset({"General Failure", "Transmit Failed", "Error"})
+
 _TIME_RE = re.compile(r"time\s*([=<])\s*([\d.,]+)\s*ms", re.IGNORECASE)
 
 

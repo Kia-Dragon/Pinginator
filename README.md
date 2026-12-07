@@ -140,7 +140,7 @@ Pinginator understands IP map workbooks laid out like this: one sheet per equipm
 4  PLC IP Address    Description    PLC Name           (legend)
 5  10.0.40.21        Chiller 1      CH-1-PLC           [green]  Reachable
 6  10.0.40.22        Chiller 2      CH-2-PLC           [yellow] Intermittent Ping
-7  10.0.40.23        Chiller 3      CH-3-PLC           [red]    Timed Out
+7  10.0.40.23        Chiller 3      CH-3-PLC           [red]    No Response
 8  10.0.40.24        Chiller 4      CH-4-PLC           [white]  Not tested yet
 ```
 
@@ -148,7 +148,8 @@ Pinginator understands IP map workbooks laid out like this: one sheet per equipm
 - Only cells **below the header that contain just an IP address** are used, so titles, notes and the legend are ignored.
 - Tabs without an IP column, such as a **Rev Log** (revision history), are skipped when loading targets. They show as "0 IPs" in the sheet picker. A revision-log tab only gets a new row when you update colors and leave that option ticked (see [Revision log entry](#revision-log-entry)).
 - Formatting on other cells (for example white-filled description columns) is left alone. An IP cell that is white or has no fill counts as "not tested".
-- The **legend** is found from its text. The colored cell immediately to the left of each label defines that color: "Reachable" = green, "Intermittent Ping" = yellow, "Timed Out" = red.
+- The **legend** is found from its text. The colored cell immediately to the left of each label defines that color: "Reachable" = green, "Intermittent Ping" = yellow, "No Response" = red.
+- Cells in an IP column that hold something other than a plain IP ("see note", "TBD", "10.0.0.5 (spare)") are never colored. The preview lists them so you can fix them if they should be pinged.
 - **Older legends** ("Pings correctly" / "Ping not conducted successfully", with or without "Not tested yet") are recognized too, and are upgraded the next time you update colors. See [Legend upgrade](#legend-upgrade).
 
 ### Load targets from a workbook
@@ -173,17 +174,26 @@ Colors are **never changed automatically**. After a scan:
 
 | Scan result | IP cell becomes |
 |---|---|
-| Accessible on every check (including passed on retry) | 🟩 Green: "Reachable" |
-| Intermittent (answered on some loops, not others) | 🟨 Yellow: "Intermittent Ping" |
-| Not Accessible | 🟥 Light red: "Timed Out" |
+| Replied on the first try, every check | 🟩 Green: "Reachable" |
+| Replied, but needed the retry at least once, or missed some loops | 🟨 Yellow: "Intermittent Ping" |
+| Never replied (timed out, unreachable, no reply) | 🟥 Light red: "No Response" |
+| Only **General Failure**, **Transmit Failed** or **Error**: a problem on this PC, not the device | **Left exactly as it is** |
 | In the workbook but **not pinged in this run** | **Left exactly as it is** |
 
-That last rule means you can test one sheet today and another tomorrow without wiping earlier results.
+The last two rules mean you can test one sheet today and another tomorrow without wiping earlier results, and that a laptop dropping off the network can't paint good devices red. Yellow means the same here as a yellow row in the results table: the device answers, but not reliably.
+
+**Warnings before Apply.** The preview shows a red ⚠ warning, and **Apply** asks again, when:
+- most pings in the run failed because of a problem on this PC, or
+- **nothing replied at all** (5 or more workbook IPs pinged). This is usually a disconnected VPN or the wrong VLAN rather than every device being down.
+
+**Cells that are "other color".** A cell filled with a color that isn't in the legend (for example blue, painted by hand) shows as *other color* in the preview. If its IP was pinged, Pinginator replaces that color with green, yellow or red. If you use your own colors for notes, keep them out of the IP column.
 
 <a id="legend-upgrade"></a>
-**Legend upgrade.** If a sheet still has the older two- or three-row legend, the same update also:
-- rewrites that legend, in place, as four rows: **Reachable** (green), **Intermittent Ping** (yellow), **Timed Out** (light red `FFC7CE`) and **Not tested yet** (no fill), keeping the legend's borders and fonts. A "Not tested yet" row is added where it was missing;
-- turns IP cells that were **yellow under the old legend** ("Ping not conducted successfully") **red**, because that is what they meant. If the same scan pinged one of those IPs, the scan result wins.
+**Legend upgrade.** The current legend is **Reachable** (green), **Intermittent Ping** (yellow), **No Response** (light red `FFC7CE`) and **Not tested yet** (no fill). Older legends are brought up to date by the same update:
+- **Legend that says "Timed Out"** (workbooks from V1.2): only that label is renamed to "No Response". Cell colors are not touched.
+- **Older two- or three-row legend** ("Pings correctly" / "Ping not conducted successfully"):
+  - The legend is rewritten in place as the four rows above, keeping its borders and fonts. A "Not tested yet" row is added where it was missing.
+  - IP cells that were **yellow under the old legend** turn **red**, because that is what they meant. If the same scan pinged one of those IPs, the scan result wins.
 
 You don't need a scan for this: click **Update Workbook Colors…** with no results and the preview offers just the legend upgrade. If any cell where the new legend rows go isn't empty, Pinginator lists those cells and makes no change.
 
@@ -194,7 +204,7 @@ You don't need a scan for this: click **Update Workbook Colors…** with no resu
 |---|---|---|
 | Same as the latest entry | Today | e.g. *Ping colors updated by Pinginator: 16 → green, 1 → yellow, 6 → red* |
 
-The counts are IP cells that changed color because of the scan. A legend upgrade is noted too, for example *legend updated to Reachable / Intermittent Ping / Timed Out / Not tested yet on 9 tab(s) (166 old yellow → red)*. The new row copies the previous entry's formatting (number and date formats, borders). Pinginator doesn't bump the version number; edit it afterwards if this update deserves a new version.
+The counts are IP cells that changed color because of the scan. A legend upgrade is noted too, for example *legend updated to Reachable / Intermittent Ping / No Response / Not tested yet on 9 tab(s) (166 old yellow → red)*. The new row copies the previous entry's formatting (number and date formats, borders). Pinginator doesn't bump the version number; edit it afterwards if this update deserves a new version.
 
 **Saving.** You choose each time:
 - **Save as a new copy** (the default): `<workbook name>_pinged_<date>.xlsx` in the same folder, or any name and location you pick.
@@ -274,13 +284,17 @@ The on-screen table shows the most recent 5,000 rows to stay responsive; **repor
 |---|---|
 | Double-clicking `run_pinginator.bat` does nothing | Run `python -m pinginator` in a terminal in the Pinginator folder to see the error. Usually Python isn't on the PATH; reinstall it with "Add python.exe to PATH" ticked. |
 | "XLSX export needs the 'openpyxl' package" | Run `python -m pip install -r requirements.txt`. |
-| Everything comes back *Not Accessible* | Check that your PC is on the right network/VLAN or VPN, and try `ping <address>` in a terminal. Some devices and firewalls block ping entirely. |
+| Everything comes back *Not Accessible* | Check that your PC is on the right network/VLAN or VPN, and try `ping <address>` in a terminal. Some devices and firewalls block ping entirely. When updating a workbook, the preview warns "Nothing replied in this run": don't apply until you've checked the connection. |
+| Status *General Failure* or *Transmit Failed* | This PC couldn't send the ping: network adapter down, Wi-Fi/VPN dropped, or no route to that subnet. Fix the connection and scan again. These results never change a workbook cell. |
+| A device is up but shows red (*No Response*) | Its firewall may block ping (ICMP). Ping can't tell this apart from a device that's off. Check it another way, such as its web page or the BMS, and note it in the workbook. |
+| A cell shows yellow but the device answered | It answered only on the retry, or missed some loops. Yellow means "answers, but not reliably". Check cabling, switch port errors or network load. |
+| "Cells in IP columns that aren't plain IPs" in the preview | Those cells hold text such as "see note" or an IP with extra words, so they can't be pinged or colored. Put just the IP address in the cell if it should be tested. |
 | *DNS Failed* for a hostname | The name doesn't resolve from this PC. Try the IP address instead. |
 | "…appears to be open in Excel" | Close the workbook in Excel and try again. If Excel is already closed, delete the hidden `~$<workbook name>` file in the same folder. |
 | "…has changed since the preview was made" | The file was edited or synced after the preview opened. Click **Update Workbook Colors…** again. |
 | "Permission denied" when saving | The file is open in Excel, or OneDrive/SharePoint is busy syncing it. Close it or wait a moment, then try again. |
 | "The legend can't be updated because these cells… aren't empty" | Something is typed in the rows just below the old legend, where the new rows go. Move or clear the listed cells and try again. |
-| A workbook IP wasn't recolored | It wasn't pinged in this run, or it was pinged by hostname. The preview lists IPs "not pinged" and "not found in this workbook". |
+| A workbook IP wasn't recolored | It wasn't pinged in this run, it was pinged by hostname, or it only got PC-side errors. The preview lists IPs "not pinged", "not found in this workbook" and "problem on this PC". |
 
 Pinginator remembers settings in `settings.json` in its folder. Delete that file to return to the defaults.
 

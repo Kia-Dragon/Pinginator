@@ -109,8 +109,15 @@ class ColorPreviewDialog(_Modal):
         headline = f"{len(plan.changes)} IP cell(s) will change color"
         if plan.legend_sheets:
             headline += f" and the legend will be updated on {len(plan.legend_sheets)} tab(s)"
-        ttk.Label(frm, text=headline + ". Nothing else in the workbook is modified.",
-                  font=("Segoe UI", 10, "bold"), wraplength=900).grid(row=1, column=0, sticky="w", pady=(8, 4))
+        rest = (" Apart from the revision-log entry below, nothing else in the workbook is modified."
+                if plan.rev_log is not None else " Nothing else in the workbook is modified.")
+        head = ttk.Frame(frm)
+        head.grid(row=1, column=0, sticky="ew", pady=(8, 4))
+        ttk.Label(head, text=headline + "." + rest, font=("Segoe UI", 10, "bold"),
+                  wraplength=900).pack(anchor="w")
+        for warning in plan.warnings:
+            ttk.Label(head, text="⚠ " + warning, foreground="#b00020", font=("Segoe UI", 9, "bold"),
+                      wraplength=900).pack(anchor="w", pady=(4, 0))
 
         lines = summary_lines(plan)
         summary = tk.Text(frm, height=min(len(lines), 10), wrap="word", relief="flat",
@@ -191,6 +198,10 @@ class ColorPreviewDialog(_Modal):
     def _apply(self) -> None:
         src = Path(self.plan.workbook)
         overwrite = self.mode.get() == "overwrite"
+        if self.plan.warnings and not messagebox.askyesno(
+                "Apply anyway?", "\n\n".join(self.plan.warnings) + "\n\nApply these changes anyway?",
+                icon="warning", default="no", parent=self):
+            return
         if overwrite:
             if not messagebox.askyesno(
                     "Overwrite original",
