@@ -1,0 +1,7 @@
+# Pinginator example target list
+# One IP address or hostname per line. Text after # is ignored.
+
+127.0.0.1            # This computer: should be Accessible
+localhost            # Hostname: resolves to this computer
+10.255.255.1         # Usually unused: should be Not Accessible (times out)
+does-not-exist.invalid   # Will fail DNS lookup: Not Accessible
