@@ -17,12 +17,17 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
+from .dialogs import ColorPreviewDialog, SheetPicker
 from .models import PingResult, RunInfo
 from .pinger import RETRIES, RETRY_DELAY_S
 from .report import EXPORT_FORMATS, default_report_name, export_report, fmt_ms
 from .scanner import Scanner
 from .settings import DEFAULTS, app_dir, load_settings, save_settings
 from .targets import extract_targets_from_file, parse_targets
+from .workbook_colorizer import plan_color_update, summary_lines
+from .workbook_map import read_workbook_map
+
+WORKBOOK_SUFFIXES = {".xlsx", ".xlsm"}
 
 POLL_MS = 100
 MAX_TABLE_ROWS = 5000          # Older rows scroll off the table; reports still include everything.
@@ -80,6 +85,7 @@ class PinginatorApp:
         self.total_loops = 1
         self.position = (0, 0)
         self.sort_reverse: dict[str, bool] = {}
+        self.source_workbook: Path | None = None   # workbook the targets were loaded from
 
         root.title(f"Pinginator {__version__}")
         root.minsize(940, 620)
@@ -208,6 +214,8 @@ class PinginatorApp:
         self.format_combo.pack(side="left", padx=(4, 6))
         self.export_btn = ttk.Button(ef, text="Export Report…", command=self._export)
         self.export_btn.pack(side="left")
+        self.workbook_btn = ttk.Button(ef, text="Update Workbook Colors…", command=self._update_workbook_colors)
+        self.workbook_btn.pack(side="left", padx=(6, 0))
         self.clear_results_btn = ttk.Button(ef, text="Clear Results", command=self._clear_results)
         self.clear_results_btn.pack(side="left", padx=(6, 0))
 
@@ -216,7 +224,7 @@ class PinginatorApp:
         self.state = state
         busy = state != "idle"
         for widget in (self.timeout_spin, self.loop_check, self.load_btn,
-                       self.clear_targets_btn, self.clear_results_btn):
+                       self.clear_targets_btn, self.clear_results_btn, self.workbook_btn):
             widget.state(["disabled"] if busy else ["!disabled"])
         self.targets_text.configure(state="disabled" if busy else "normal",
                                     background="#f0f0f0" if busy else "white")
@@ -434,16 +442,22 @@ class PinginatorApp:
         path = filedialog.askopenfilename(
             parent=self.root, title="Load target list",
             initialdir=self.settings.get("last_load_dir") or str(app_dir()),
-            filetypes=[("Target lists", "*.txt *.csv"), ("Text files", "*.txt"),
-                       ("CSV files", "*.csv"), ("All files", "*.*")],
+            filetypes=[("Target lists", "*.txt *.csv *.xlsx *.xlsm"), ("Excel workbooks", "*.xlsx *.xlsm"),
+                       ("Text files", "*.txt"), ("CSV files", "*.csv"), ("All files", "*.*")],
         )
         if not path:
             return
+        is_workbook = Path(path).suffix.lower() in WORKBOOK_SUFFIXES
         try:
-            entries = extract_targets_from_file(path)
+            entries = self._entries_from_workbook(Path(path)) if is_workbook else extract_targets_from_file(path)
         except OSError as exc:
             messagebox.showerror("Could not read file", str(exc), parent=self.root)
             return
+        except Exception as exc:
+            messagebox.showerror("Could not read workbook", f"{type(exc).__name__}: {exc}", parent=self.root)
+            return
+        if entries is None:
+            return  # cancelled or nothing to load
         existing = self.targets_text.get("1.0", "end").strip()
         if existing:
             choice = messagebox.askyesnocancel(
@@ -457,7 +471,83 @@ class PinginatorApp:
                 self.targets_text.insert("end", "\n")
         self.targets_text.insert("end", "\n".join(entries))
         self.settings["last_load_dir"] = str(Path(path).parent)
-        self.status_var.set(f"Loaded {len(entries)} line(s) from {Path(path).name}.")
+        if is_workbook:
+            self.source_workbook = Path(path)
+            self.settings["last_workbook"] = str(path)
+            count = sum(1 for line in entries if line and not line.startswith("#"))
+            self.status_var.set(f"Loaded {count} IP address(es) from {Path(path).name}.")
+        else:
+            self.status_var.set(f"Loaded {len(entries)} line(s) from {Path(path).name}.")
+
+    def _entries_from_workbook(self, path: Path) -> list[str] | None:
+        """Ask which sheets to use; return target lines with sheet headings and descriptions as comments."""
+        self.root.config(cursor="watch")
+        self.root.update_idletasks()
+        try:
+            wmap = read_workbook_map(path)
+        finally:
+            self.root.config(cursor="")
+        if wmap.total_ips == 0:
+            messagebox.showinfo("No IP addresses", f"No IP addresses were found in {path.name}.", parent=self.root)
+            return None
+        picker = SheetPicker(self.root, wmap)
+        picker.show()
+        if not picker.result:
+            return None
+        lines: list[str] = []
+        for name in picker.result:
+            sheet = wmap.sheet(name)
+            if lines:
+                lines.append("")
+            lines.append(f"# === {name} ===")
+            for cell in sheet.ip_cells:
+                note = f"{cell.coordinate} {cell.description}".strip()
+                lines.append(f"{cell.ip:<16} # {note}")
+        return lines
+
+    def _update_workbook_colors(self) -> None:
+        if not self.results:
+            messagebox.showinfo("Nothing to apply", "Run a scan first.", parent=self.root)
+            return
+        default = self.source_workbook or (Path(self.settings["last_workbook"]) if self.settings.get("last_workbook") else None)
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Choose the workbook to update",
+            initialdir=str(default.parent) if default and default.parent.is_dir() else str(app_dir()),
+            initialfile=default.name if default else "",
+            filetypes=[("Excel workbooks", "*.xlsx *.xlsm"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        self.root.config(cursor="watch")
+        self.root.update_idletasks()
+        try:
+            plan = plan_color_update(path, self.results)
+        except Exception as exc:
+            messagebox.showerror("Could not read workbook", f"{type(exc).__name__}: {exc}", parent=self.root)
+            return
+        finally:
+            self.root.config(cursor="")
+        self.settings["last_workbook"] = str(path)
+
+        if not plan.changes:
+            messagebox.showinfo("No changes needed",
+                                "The workbook colors already match these results.\n\n" + "\n".join(summary_lines(plan)),
+                                parent=self.root)
+            return
+        dialog = ColorPreviewDialog(self.root, plan)
+        dialog.show()
+        result = dialog.result
+        if result is None:
+            return
+        msg = f"Updated {result.cells_changed} IP cell color(s).\n\nSaved to:\n{result.output}"
+        if result.backup:
+            msg += f"\n\nBackup of the original:\n{result.backup}"
+        self.status_var.set(f"Workbook updated: {result.cells_changed} cell(s) recolored in {result.output.name}.")
+        if messagebox.askyesno("Workbook updated", msg + "\n\nOpen it now?", parent=self.root):
+            try:
+                os.startfile(result.output)  # type: ignore[attr-defined]
+            except (AttributeError, OSError) as exc:
+                messagebox.showerror("Could not open workbook", str(exc), parent=self.root)
 
     def _clear_targets(self) -> None:
         self.targets_text.delete("1.0", "end")

@@ -14,6 +14,7 @@ DEFAULTS: dict = {
     "export_format": "XLSX",
     "last_load_dir": "",
     "last_export_dir": "",
+    "last_workbook": "",
     "geometry": "",
 }
 

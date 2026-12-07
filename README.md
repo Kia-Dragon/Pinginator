@@ -22,7 +22,7 @@ python -m pip install -r requirements.txt
 - From this folder: `python -m pinginator`
 
 ## Using it
-1. Enter targets in the **Targets** box, one per line, or use **Load File…** (`.txt`, or a `.csv` where the first column holds the targets; a header row is skipped automatically).
+1. Enter targets in the **Targets** box, one per line, or use **Load File…** (`.txt`; a `.csv` where the first column holds the targets, with any header row skipped automatically; or an Excel IP map, see below).
    - IP addresses (IPv4/IPv6) and hostnames are both accepted.
    - Text after `#` is a comment. Duplicates are removed.
    - Invalid entries (typos, spaces, CIDR ranges, ports) are listed before the scan starts, so you can fix them or skip them.
@@ -32,6 +32,24 @@ python -m pip install -r requirements.txt
    - **Loop continuously** + **Max loops**: default 5, range 1–9999. Unticked = single pass. The delay also applies between loops.
 3. **Start / Pause / Stop.** Stop takes effect immediately, even in the middle of a delay.
 4. Choose a format (**XLSX** by default, or CSV, HTML, TXT) and click **Export Report…**. You can export at any time, including mid-scan or after a Stop.
+
+## Excel IP map workbooks
+**Load targets from a workbook.** Use **Load File…** and pick an `.xlsx` file. A sheet picker shows each sheet with its IP count; tick the sheets you want. The IPs load into the Targets box grouped by sheet, each with its cell and description as a comment, e.g. `10.72.40.57  # A5 CRAH 1`.
+- IP columns are found from a header within the first 15 rows that contains "IP" as a word ("PLC IP Address", "Field Server IP", "Main IP", "IP Address"). Only cells below that header holding just an IP address are used, so titles, notes and legends are ignored.
+
+**Update the workbook's colors (optional, never automatic).** After a scan, click **Update Workbook Colors…** and choose the workbook. A preview lists every cell that will change, sheet by sheet. Nothing is written until you click **Apply**.
+
+| Scan result | IP cell color |
+|---|---|
+| Accessible (incl. passed on retry) | 🟩 Green: "Pings correctly" |
+| Not Accessible | 🟨 Yellow: "Ping not conducted successfully" |
+| Intermittent (looping) | 🟨 Yellow |
+| In the workbook but not pinged in this run | Left exactly as it is |
+
+- Green and yellow are taken from the workbook's own legend swatches, so they match exactly. If a workbook has no legend, standard green/yellow are used.
+- Only the IP cells' fill changes. Fonts, borders, values, comments, printer settings and everything else in the file are preserved; the new file is verified before it is put in place.
+- **Save** choice each time: a **new copy** (default, `<name>_pinged_<date>.xlsx`) or **overwrite the original** (a `<name>.bak.xlsx` backup is saved first).
+- If the workbook is open in Excel, Pinginator asks you to close it first.
 
 ## How results are decided
 - Each target is resolved (hostnames via DNS) and pinged once. If there is no reply, Pinginator waits 2 s and **retries once**. It is marked *Not Accessible* only if both attempts fail.
@@ -67,6 +85,9 @@ pinginator\
   pinger.py    Ping + retry + DNS resolution (no GUI code)
   targets.py   Target list parsing and validation
   report.py    XLSX / CSV / HTML / TXT export
+  workbook_map.py       Find IP cells and the color legend in an IP map workbook (read only)
+  workbook_colorizer.py Preview and apply IP cell colors without disturbing the rest of the file
+  dialogs.py   Sheet picker and color-update preview dialogs
   settings.py  settings.json load/save
   models.py    Shared data classes
 tests\         Unit tests
