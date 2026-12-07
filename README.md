@@ -32,6 +32,17 @@ Pinginator is a Windows desktop tool for checking which devices on a network ans
 
 ## Quick start
 
+### Easiest: the ready-made .exe (no Python needed)
+1. Download **`Pinginator-<version>.zip`** from the [latest release](https://github.com/Kia-Dragon/Pinginator/releases/latest), or use the copy a colleague sent you.
+2. Unzip it, for example to your Desktop. Don't run it from inside the zip.
+3. Double-click **`Pinginator.exe`**. It takes a few seconds to open.
+4. If Windows shows **"Windows protected your PC"**, click **More info → Run anyway**. This happens once, because the program isn't signed by a software publisher. If your company laptop blocks it outright, ask IT to allow `Pinginator.exe`.
+
+The zip also contains `Quick Start.txt` (a one-page guide) and `example_targets.txt`. The .exe keeps its settings in `%APPDATA%\Pinginator\settings.json`, and reports default to `Documents\Pinginator Reports`.
+
+### From source (Python)
+The steps below are for running from the Python source code, for example to change it.
+
 ### 1. Install Python (one time)
 Install **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/windows/).
 On the first installer screen, tick **"Add python.exe to PATH"**.
@@ -296,7 +307,7 @@ The on-screen table shows the most recent 5,000 rows to stay responsive; **repor
 | "The legend can't be updated because these cells… aren't empty" | Something is typed in the rows just below the old legend, where the new rows go. Move or clear the listed cells and try again. |
 | A workbook IP wasn't recolored | It wasn't pinged in this run, it was pinged by hostname, or it only got PC-side errors. The preview lists IPs "not pinged", "not found in this workbook" and "problem on this PC". |
 
-Pinginator remembers settings in `settings.json` in its folder. Delete that file to return to the defaults.
+Pinginator remembers your settings: the .exe in `%APPDATA%\Pinginator\settings.json`, and the source version in `settings.json` in its folder. Delete that file to return to the defaults.
 
 ---
 
@@ -314,11 +325,17 @@ pinginator\
   report.py              XLSX / CSV / HTML / TXT reports
   workbook_map.py        Finds IP cells and the color legend in an IP map workbook (read only)
   workbook_colorizer.py  Previews and applies IP cell colors (+ legend, Rev Log entry) to a workbook
-  settings.py            settings.json load/save
+  settings.py            settings.json load/save; default folders (source vs .exe)
   models.py              Shared data classes
+packaging\
+  build.py               PyInstaller build + release zip
+  pinginator_launcher.py .exe entry point (+ hidden --self-test)
+  make_icon.py           Draws pinginator.ico
+  Quick Start.txt        One-page guide shipped in the zip
 tests\                   Unit tests (unittest)
 samples\                 example_targets.txt
 run_pinginator.bat       Double-click launcher (no console window)
+build_exe.bat            Builds dist\Pinginator.exe and the zip
 ```
 
 ### How it works
@@ -336,6 +353,22 @@ run_pinginator.bat       Double-click launcher (no console window)
 python -m unittest discover -s tests -t . -v
 ```
 The tests use generated sample data and workbooks only; they never ping real devices or touch real workbooks.
+
+### Building the .exe
+Double-click **`build_exe.bat`** (Python is needed on the build PC only). It:
+1. creates a separate build environment in `build\venv` and installs [PyInstaller](https://pyinstaller.org) and openpyxl into it, so your normal Python is untouched;
+2. builds **`dist\Pinginator.exe`**: one file, no console window, about 14 MB, with the icon and version details (right-click → Properties → Details);
+3. packs **`dist\Pinginator-<version>.zip`** with the .exe, `Quick Start.txt` and `example_targets.txt`. That zip is what you hand out.
+
+The version number comes from `pinginator\__init__.py`; bump it before building a new release. `build\` and `dist\` are git-ignored, so the .exe is never committed. Publish it as a GitHub Release instead.
+
+To check a build without clicking through the window, run:
+```
+dist\Pinginator.exe --self-test C:\Temp\pt [path\to\a\copy\of\an\IP map.xlsx]
+```
+It pings `127.0.0.1`, a test address and an invalid hostname, writes all four report formats, optionally updates a copy of the workbook, opens and closes the window hidden, and writes `self_test.txt` in that folder ending in `ALL PASSED` or `FAILED`.
+
+> The single-file .exe unpacks itself to a temporary folder each time it starts, which is why it takes a few seconds to open. Some antivirus products are suspicious of unsigned single-file programs. Windows Defender reports no threats for this build, but a corporate code-signing certificate is the real fix if your IT department blocks it.
 
 ---
 

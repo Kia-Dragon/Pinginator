@@ -8,7 +8,7 @@ venv/
 settings.json
 reports/
 
-# Future PyInstaller build output
+# PyInstaller build output (build_exe.bat); release the zip, never commit the .exe
 build/
 dist/
 *.spec

@@ -1,0 +1,80 @@
+PINGINATOR - QUICK START
+========================
+
+Pinginator pings a list of IP addresses one at a time, with a pause between
+pings so it doesn't flood the network, and tells you which devices answer.
+It can also color the IP cells of an Excel IP map to match the results.
+
+Nothing to install. You don't need Python. Excel is only needed to open
+reports and workbooks.
+
+
+1. FIRST RUN
+------------
+1. Unzip this folder somewhere, for example your Desktop or Documents.
+   Don't run it from inside the zip.
+2. Double-click Pinginator.exe. It takes a few seconds to open.
+3. If Windows shows "Windows protected your PC":
+   click "More info", then "Run anyway". You only have to do this once.
+   (It appears because the program isn't signed by a software publisher.
+   If your laptop blocks it completely, ask IT to allow Pinginator.exe.)
+
+
+2. PING SOME DEVICES
+--------------------
+1. Type or paste IP addresses into the Targets box, one per line.
+   Anything after a # is a description, for example:
+       10.72.40.152   # MNRA Chiller
+   Or click "Load File..." and pick a .txt list, or an Excel IP map
+   workbook (you can choose which tabs to load).
+   example_targets.txt in this folder is a small sample.
+2. Set "Delay between pings" (default 5 seconds).
+3. Click Start. Each device gets one automatic retry before it counts as
+   failed. Pause and Stop work at any time.
+
+Results table colors:
+   Green   replied on the first try
+   Yellow  replied, but only on the retry
+   Red     no reply
+
+
+3. SAVE A REPORT
+----------------
+Pick a format (XLSX, CSV, HTML or TXT) and click "Export Report...".
+Reports are saved to Documents\Pinginator Reports unless you choose
+somewhere else.
+
+
+4. UPDATE AN EXCEL IP MAP (optional)
+------------------------------------
+Click "Update Workbook Colors..." and choose the workbook. A preview shows
+every cell that will change before anything is written. Close the workbook
+in Excel first.
+
+   Green  "Reachable"          replied first time, every check
+   Yellow "Intermittent Ping"  needed the retry, or missed some loops
+   Red    "No Response"        never replied
+   Not pinged this time        left exactly as it was
+
+By default the result is saved as a new copy (..._pinged_<date>.xlsx).
+You can choose to overwrite the original instead; a backup is made first.
+If the workbook has a "Rev Log" tab, a line describing the update is added.
+
+
+5. IF SOMETHING LOOKS WRONG
+---------------------------
+Everything is red:
+    Check you're on the right network/VLAN or VPN. Try "ping <address>"
+    in a Command Prompt.
+"General Failure" or "Transmit Failed":
+    This laptop couldn't send the ping (Wi-Fi or VPN dropped). These never
+    change workbook colors.
+A device is up but shows red:
+    Its firewall may block ping. Check it another way (web page, BMS).
+"...appears to be open in Excel":
+    Close the workbook in Excel and try again.
+
+Your settings are kept in %APPDATA%\Pinginator\settings.json.
+Delete that file to return to the defaults.
+
+Full documentation: https://github.com/Kia-Dragon/Pinginator

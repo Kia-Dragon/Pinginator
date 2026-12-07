@@ -1,0 +1,4 @@
+# Batch files must keep Windows line endings or cmd.exe mis-reads labels (goto).
+*.bat text eol=crlf
+# Binary assets
+*.ico binary

@@ -1,0 +1,4 @@
+# Only needed to build Pinginator.exe (installed into build\venv by build_exe.bat)
+pyinstaller>=6.22
+openpyxl>=3.1
+pillow>=11      # only for packaging\make_icon.py; not bundled into the .exe

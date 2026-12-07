@@ -22,7 +22,7 @@ from .models import PingResult, RunInfo
 from .pinger import RETRIES, RETRY_DELAY_S
 from .report import EXPORT_FORMATS, default_report_name, export_report, fmt_ms
 from .scanner import Scanner
-from .settings import DEFAULTS, app_dir, load_settings, save_settings
+from .settings import DEFAULTS, load_settings, reports_dir, save_settings, user_dir
 from .targets import extract_targets_from_file, parse_targets
 from .workbook_colorizer import plan_color_update, summary_lines
 from .workbook_map import read_workbook_map
@@ -71,6 +71,18 @@ def _read_number(var: tk.StringVar, label: str, lo: float, hi: float, cast=int):
     return value
 
 
+def _set_window_icon(root: tk.Tk) -> None:
+    """Title-bar / taskbar icon: bundled inside the .exe, or packaging/ when run from source."""
+    base = Path(getattr(sys, "_MEIPASS", "")) if getattr(sys, "frozen", False) \
+        else Path(__file__).resolve().parent.parent / "packaging"
+    icon = base / "pinginator.ico"
+    if icon.is_file():
+        try:
+            root.iconbitmap(default=str(icon))
+        except tk.TclError:
+            pass
+
+
 class PinginatorApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -90,6 +102,7 @@ class PinginatorApp:
         self.source_workbook: Path | None = None   # workbook the targets were loaded from
 
         root.title(f"Pinginator {__version__}")
+        _set_window_icon(root)
         root.minsize(940, 620)
         if self.settings.get("geometry"):
             try:
@@ -450,7 +463,7 @@ class PinginatorApp:
     def _load_file(self) -> None:
         path = filedialog.askopenfilename(
             parent=self.root, title="Load target list",
-            initialdir=self.settings.get("last_load_dir") or str(app_dir()),
+            initialdir=self.settings.get("last_load_dir") or str(user_dir()),
             filetypes=[("Target lists", "*.txt *.csv *.xlsx *.xlsm"), ("Excel workbooks", "*.xlsx *.xlsm"),
                        ("Text files", "*.txt"), ("CSV files", "*.csv"), ("All files", "*.*")],
         )
@@ -519,7 +532,7 @@ class PinginatorApp:
         default = self.source_workbook or (Path(self.settings["last_workbook"]) if self.settings.get("last_workbook") else None)
         path = filedialog.askopenfilename(
             parent=self.root, title="Choose the workbook to update",
-            initialdir=str(default.parent) if default and default.parent.is_dir() else str(app_dir()),
+            initialdir=str(default.parent) if default and default.parent.is_dir() else str(user_dir()),
             initialfile=default.name if default else "",
             filetypes=[("Excel workbooks", "*.xlsx *.xlsm"), ("All files", "*.*")],
         )
@@ -575,8 +588,8 @@ class PinginatorApp:
         spec = EXPORT_FORMATS[fmt]
         initial_dir = self.settings.get("last_export_dir") or ""
         if not initial_dir or not Path(initial_dir).is_dir():
-            initial_dir = app_dir() / "reports"
-            initial_dir.mkdir(exist_ok=True)
+            initial_dir = reports_dir()
+            initial_dir.mkdir(parents=True, exist_ok=True)
         path = filedialog.asksaveasfilename(
             parent=self.root, title="Export report", initialdir=str(initial_dir),
             initialfile=default_report_name(spec.extension), defaultextension=spec.extension,
@@ -650,6 +663,11 @@ def main() -> None:
         try:
             import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            pass
+        try:   # own taskbar button/icon instead of grouping under python.exe when run from source
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Pinginator")
         except (AttributeError, OSError):
             pass
     root = tk.Tk()
