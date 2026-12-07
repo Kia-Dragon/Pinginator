@@ -20,7 +20,7 @@ Pinginator is a Windows desktop tool for checking which devices on a network ans
 ---
 
 ## Features
-- **Gentle on the network:** strictly one ping at a time, with a delay between pings (default **10 seconds**, adjustable even mid-scan).
+- **Gentle on the network:** strictly one ping at a time, with a delay between pings (default **5 seconds**, adjustable even mid-scan).
 - **IP addresses and hostnames:** IPv4, IPv6 and DNS names; typos are caught before the scan starts.
 - **One automatic retry:** a device is only marked *Not Accessible* if it fails twice.
 - **Optional looping:** repeat the whole list up to a set number of times (default 5) to catch devices that drop in and out.
@@ -101,7 +101,7 @@ Rules:
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
-| **Delay between pings** | 10 s | 0–3600 s | Wait between one ping and the next, and between loops. **Can be changed during a scan**; the countdown updates immediately. |
+| **Delay between pings** | 5 s | 0–3600 s | Wait between one ping and the next, and between loops. **Can be changed during a scan**; the countdown updates immediately. |
 | **Ping timeout** | 1000 ms | 100–60000 ms | How long each ping waits for a reply. |
 | **Loop continuously** | Off | — | Off = one pass through the list. On = repeat the list. |
 | **Max loops** | 5 | 1–9999 | Number of passes when looping is on. |
@@ -222,10 +222,10 @@ Each failed check costs about 4 s with the default 1000 ms timeout: the first pi
 
 | Example | Approximate time |
 |---|---|
-| 40 targets, 10 s delay, 1 pass, all reachable | ~6.5 minutes |
-| 40 targets, 10 s delay, 5 loops | ~33 minutes |
+| 40 targets, 5 s delay, 1 pass, all reachable | ~3 minutes |
+| 40 targets, 5 s delay, 5 loops | ~17 minutes |
+| 300 targets, 5 s delay, 1 pass | ~25 minutes |
 | 300 targets, 10 s delay, 1 pass | ~50 minutes |
-| 300 targets, 2 s delay, 1 pass | ~10 minutes |
 
 The status bar always shows the current position and countdown.
 

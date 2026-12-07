@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 DEFAULTS: dict = {
-    "delay_seconds": 10,
+    "delay_seconds": 5,
     "timeout_ms": 1000,
     "loop_enabled": False,
     "max_loops": 5,
