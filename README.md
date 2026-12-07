@@ -122,7 +122,7 @@ The status bar shows where you are, for example `Loop 2 / 5 · Target 14 / 40 ·
 | 🟨 Yellow | Replied, but only on the retry: worth keeping an eye on |
 | 🟥 Red | No reply after the retry, or the hostname couldn't be resolved |
 
-Columns: **#**, **Loop**, **Target**, **Sheet** (only shown when the list has `# === … ===` groups), **Description**, **Resolved IP**, **Status**, **Attempts**, **Time (ms)** and **Timestamp**. The Description column takes any extra width when you enlarge the window. Drag a column border to resize it, or click a column heading to sort by it.
+Columns: **#**, **Loop**, **Target**, **Sheet** (only shown when the list has `# === … ===` groups), **Description**, **Resolved IP**, **Status**, **Attempts**, **Time (ms)** and **Timestamp**. The Timestamp column takes any extra width when you enlarge the window. Drag a column border to resize it, or click a column heading to sort by it.
 
 ### 4. Export a report
 Pick a format (**XLSX** is the default) and click **Export Report…**. You can export mid-scan, after a Stop, or at the end. Reports are saved to the `reports\` folder unless you choose somewhere else. See [Reports](#reports).

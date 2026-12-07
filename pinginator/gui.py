@@ -42,12 +42,12 @@ COLUMNS = (
     ("loop", "Loop", 45, "e", False),
     ("target", "Target", 120, "w", False),
     ("sheet", "Sheet", 110, "w", False),          # shown only when the list has "# === Sheet ===" headings
-    ("desc", "Description", 260, "w", True),      # takes any extra width
+    ("desc", "Description", 280, "w", False),
     ("ip", "Resolved IP", 110, "w", False),
     ("status", "Status", 110, "w", False),
     ("attempts", "Attempts", 70, "e", False),
     ("ms", "Time (ms)", 80, "e", False),
-    ("time", "Timestamp", 150, "w", False),
+    ("time", "Timestamp", 150, "w", True),        # last column takes any extra width
 )
 NUMERIC_COLUMNS = {"num", "loop", "attempts", "ms"}
 
@@ -187,7 +187,9 @@ class PinginatorApp:
         rf.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(rf, columns=[c[0] for c in COLUMNS], show="headings", selectmode="extended")
         for key, heading, width, anchor, stretch in COLUMNS:
-            self.tree.heading(key, text=heading, command=lambda k=key: self._sort_by(k))
+            # The stretching (last) column gets a left-aligned heading so it sits above its values.
+            self.tree.heading(key, text=heading, anchor="w" if stretch else "center",
+                              command=lambda k=key: self._sort_by(k))
             self.tree.column(key, width=width, minwidth=40, anchor=anchor, stretch=stretch)
         self._show_sheet_column(False)
         tys = ttk.Scrollbar(rf, orient="vertical", command=self.tree.yview)
