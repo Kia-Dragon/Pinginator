@@ -135,7 +135,7 @@ Pinginator understands IP map workbooks laid out like this: one sheet per equipm
 
 ```
    A                 B              C            ...   M        N
-1  Site IP Map
+1  Site Chiller PLC IP Map V1.2
 3  DATA HALL 1 - VLAN 40
 4  PLC IP Address    Description    PLC Name           (legend)
 5  10.0.40.21        Chiller 1      CH-1-PLC           [green]  Reachable
@@ -146,6 +146,8 @@ Pinginator understands IP map workbooks laid out like this: one sheet per equipm
 
 - **IP columns** are found from a header within the first 15 rows that contains **"IP"** as a word, for example "PLC IP Address", "Field Server IP", "Main IP" or "IP Address". A sheet can have several IP columns, such as side-by-side blocks for different areas.
 - Only cells **below the header that contain just an IP address** are used, so titles, notes and the legend are ignored.
+- Tabs without an IP column, such as a **Rev Log** (revision history), are skipped. They show as "0 IPs" in the sheet picker and are never changed.
+- Formatting on other cells (for example white-filled description columns) is left alone. An IP cell that is white or has no fill counts as "not tested".
 - The **legend** is found from its text. The colored cell immediately to the left of each label defines that color: "Reachable" = green, "Intermittent Ping" = yellow, "Timed Out" = red.
 - **Older legends** ("Pings correctly" / "Ping not conducted successfully", with or without "Not tested yet") are recognized too, and are upgraded the next time you update colors. See [Legend upgrade](#legend-upgrade).
 

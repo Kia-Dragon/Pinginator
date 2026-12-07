@@ -18,6 +18,7 @@ from pinginator.workbook_map import read_workbook_map
 GREEN = PatternFill("solid", fgColor=Color(theme=9, tint=0.7999816888943144))
 YELLOW = PatternFill("solid", fgColor="FFFFFF00")
 RED_NEW = PatternFill("solid", fgColor="FFFF9999")
+WHITE = PatternFill("solid", fgColor="FFFFFFFF")
 THIN = Side(style="thin")
 BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 
@@ -28,24 +29,26 @@ NO_FILL = (None, "00000000")
 
 
 def make_workbook(path: Path, legend: str | None = "old", not_tested: bool = True) -> None:
-    """Mimics the HUT02 IP map layout: title, block headers, row-4 column headers, two blocks, legend in M/N.
+    """Mimics the HUT02 IP map layout (V1.2): versioned title, block headers, row-4 column headers, two blocks
+    with white-filled description cells, legend in M/N, and a trailing "Rev Log" sheet with no IP column.
 
     legend: "old" (Pings correctly / Ping not conducted successfully), "new" (Reachable / ... ), or None.
     """
     wb = Workbook()
     ws = wb.active
     ws.title = "CRAHs"
-    ws["A1"] = "HUT02 CRAH IP Map"
+    ws["A1"] = "HUT02 CRAH IP Map V1.2"
     ws["A3"] = "DATA HALL 1 - VLAN 40"
     ws["G3"] = "DATA HALL 2 - VLAN 60"
     for col, text in (("A", "CRAH IP Address"), ("B", "Description"), ("G", "CRAH IP Address"), ("H", "Description")):
         ws[f"{col}4"] = text
     rows = [("10.0.40.1", "CRAH 1", GREEN, "10.0.60.1", "CRAH 1", YELLOW),
             ("10.0.40.2", "CRAH 2", YELLOW, "10.0.60.2", "CRAH 2", None),
-            ("10.0.40.3", "CRAH 3", None, "see note", "", None)]
+            ("10.0.40.3", "CRAH 3", WHITE, "see note", "", None)]      # explicit white = not tested
     for i, (ip1, d1, f1, ip2, d2, f2) in enumerate(rows, start=5):
         ws[f"A{i}"], ws[f"B{i}"], ws[f"G{i}"], ws[f"H{i}"] = ip1, d1, ip2, d2
         ws[f"A{i}"].font = Font(bold=True)
+        ws[f"B{i}"].fill = ws[f"H{i}"].fill = WHITE
         if f1:
             ws[f"A{i}"].fill = f1
         if f2:
@@ -71,7 +74,26 @@ def make_workbook(path: Path, legend: str | None = "old", not_tested: bool = Tru
     other["A5"] = "10.0.40.9"
     other["B5"] = "RTU-1"
     other["A5"].comment = Comment("Per Stetson", "Engineer")
+    log = wb.create_sheet("Rev Log")
+    log["A1"] = "Revision Log"
+    log.merge_cells("A1:C1")
+    log.append([])
+    log.append(["Ver", "Date", "What was changed"])
+    log.append([1, datetime(2026, 12, 4), "Initial extraction"])
+    log.append([1.1, datetime(2026, 12, 7), "Added 6 more tabs"])
+    log.append([1.2, datetime(2026, 12, 7), "Integrated with Pinginator"])
     wb.save(path)
+
+
+def sheet_part(path, title):
+    """Raw XML of the worksheet with this title (openpyxl writes sheetN.xml in tab order)."""
+    with zipfile.ZipFile(path) as z:
+        wb = load_workbook(path, read_only=True)
+        try:
+            index = wb.sheetnames.index(title) + 1
+        finally:
+            wb.close()
+        return z.read(f"xl/worksheets/sheet{index}.xml")
 
 
 def res(ip, ok, loop=1):
@@ -126,6 +148,11 @@ class MapTests(WorkbookTestBase):
         self.assertEqual(crahs.legend_conflicts, [])
         self.assertIsNone(wmap.sheet("RTUs").legend_style)
         self.assertEqual(wmap.total_ips, 6)
+
+    def test_rev_log_sheet_has_no_ips(self):
+        log = read_workbook_map(self.src).sheet("Rev Log")
+        self.assertEqual(log.ip_cells, [])            # "1.1", "1.2" and dates are not IPs; no IP header anyway
+        self.assertIsNone(log.legend_style)
 
     def test_new_legend_recognized(self):
         src = self.dir / "new.xlsx"
@@ -205,6 +232,8 @@ class ApplyTests(WorkbookTestBase):
             ("Not tested yet", NO_FILL, "thin"),
             (None, NO_FILL, None),
         ])
+        self.assertEqual(sheet_part(out, "Rev Log"), sheet_part(self.src, "Rev Log"), "Rev Log must be untouched")
+        self.assertEqual(fill_of(out, "CRAHs", "B6"), ("solid", "FFFFFFFF"), "description fill must be kept")
         wb = load_workbook(out)
         self.assertTrue(wb["CRAHs"]["A6"].font.bold, "font must be kept")
         self.assertEqual(wb["CRAHs"]["G6"].comment.text, "Confirm the assignment.")
