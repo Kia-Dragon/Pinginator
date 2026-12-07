@@ -291,7 +291,15 @@ def write_xlsx(path: Path, results: Sequence[PingResult], info: RunInfo,
         ws2.cell(r, checked_col).number_format = "yyyy-mm-dd hh:mm:ss"
     format_table(ws2, date_col=checked_col)
 
-    # Raw log sheet
+    # Raw log sheet: one row per ping. Only when the scan ran more than one loop; for a single
+    # pass it would repeat Per Target row for row (the CSV export always has the full log).
+    if len({r.loop for r in results}) > 1:
+        _write_raw_log(wb, results, with_sheet, format_table, green, yellow, red)
+
+    wb.save(path)
+
+
+def _write_raw_log(wb, results: Sequence[PingResult], with_sheet: bool, format_table, green, yellow, red) -> None:
     ws3 = wb.create_sheet("Raw Log")
     headers3 = ["Loop", "#"] + _ident_headers(with_sheet) + [
         "Resolved IP", "Accessible", "Status", "Attempts", "Response ms", "Timestamp", "Detail"]
@@ -307,8 +315,6 @@ def write_xlsx(path: Path, results: Sequence[PingResult], info: RunInfo,
             cell.fill = fill
         ws3.cell(r, time_col).number_format = "yyyy-mm-dd hh:mm:ss"
     format_table(ws3, date_col=time_col)
-
-    wb.save(path)
 
 
 # --------------------------------------------------------------------------- #

@@ -57,9 +57,25 @@ class ExportTests(unittest.TestCase):
         path = self.dir / "r.xlsx"
         export_report("XLSX", path, RESULTS, INFO)
         wb = load_workbook(path)
-        self.assertEqual(wb.sheetnames, ["Summary", "Per Target", "Raw Log"])
+        self.assertEqual(wb.sheetnames, ["Summary", "Per Target", "Raw Log"])     # 2 loops: per-ping log kept
         self.assertEqual(wb["Raw Log"].max_row, len(RESULTS) + 1)
         self.assertEqual(wb["Per Target"].max_row, 4)
+        wb.close()
+
+    def test_xlsx_single_pass_has_no_raw_log(self):
+        from openpyxl import load_workbook
+        single = [r for r in RESULTS if r.loop == 1]
+        path = self.dir / "single.xlsx"
+        export_report("XLSX", path, single, INFO)
+        wb = load_workbook(path)
+        self.assertEqual(wb.sheetnames, ["Summary", "Per Target"])               # Raw Log would repeat Per Target
+        self.assertEqual(wb["Per Target"].max_row, len(single) + 1)
+        wb.close()
+        # The CSV export still has every ping.
+        csv_path = self.dir / "single.csv"
+        export_report("CSV", csv_path, single, INFO)
+        with open(csv_path, encoding="utf-8-sig", newline="") as fh:
+            self.assertEqual(len(list(csv.reader(fh))), len(single) + 1)
 
     def test_csv_rows(self):
         path = self.dir / "r.csv"

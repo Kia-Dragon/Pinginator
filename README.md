@@ -267,7 +267,7 @@ The status bar always shows the current position and countdown.
 
 | Format | Contents |
 |---|---|
-| **XLSX** (default) | **Summary** sheet (run details, totals, % accessible), **Per Target** sheet (one color-coded, filterable row per target with replies, average/min/max response time and last status) and **Raw Log** sheet (every ping) |
+| **XLSX** (default) | **Summary** sheet (run details, totals, % accessible), **Per Target** sheet (one color-coded, filterable row per target with replies, average/min/max response time and last status) and **Raw Log** sheet (every ping, with its loop and time; only included when the scan ran more than one loop, since for a single pass it would repeat Per Target) |
 | **CSV** | Raw log, one row per ping. Opens in Excel. |
 | **HTML** | Styled page with a summary, separate **Not Accessible**, **Intermittent** and **Accessible** sections, and a collapsible raw log |
 | **TXT** | Plain-text summary followed by the lists |
