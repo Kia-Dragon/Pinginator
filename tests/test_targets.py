@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pinginator.targets import extract_targets_from_file, parse_targets, validate_target
+from pinginator.targets import TargetDetail, extract_targets_from_file, parse_targets, validate_target
 
 
 class ValidateTests(unittest.TestCase):
@@ -43,6 +43,42 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(len(result.problems), 1)
         self.assertEqual(result.problems[0].entry, "10.0.0.300")
         self.assertEqual(result.problems[0].line, 9)
+
+
+class DescriptionTests(unittest.TestCase):
+    def test_typed_list_descriptions(self):
+        r = parse_targets("192.168.1.10  # Boiler PLC\n192.168.1.11\nhmi01 #  Line 3 HMI  \n")
+        self.assertEqual(r.details["192.168.1.10"].description, "Boiler PLC")
+        self.assertEqual(r.details["192.168.1.11"].description, "")
+        self.assertEqual(r.details["hmi01"].description, "Line 3 HMI")
+        self.assertFalse(r.has_sheets)
+
+    def test_cell_reference_kept_outside_a_sheet_group(self):
+        r = parse_targets("10.0.0.1  # B2 boiler\n")
+        self.assertEqual(r.details["10.0.0.1"], TargetDetail("", "B2 boiler"))
+
+    def test_workbook_style_list(self):
+        text = """# === Chillers ===
+10.0.40.21       # A5 Chiller 1
+10.0.40.22       # A6 Chiller 2 # spare
+
+# === RTUs ===
+10.0.40.67       # A5 RTU-1 BMS controller
+10.0.40.68       # A7
+10.0.40.21       # A9 duplicate, ignored
+"""
+        r = parse_targets(text)
+        self.assertEqual(r.targets, ["10.0.40.21", "10.0.40.22", "10.0.40.67", "10.0.40.68"])
+        self.assertEqual(r.details["10.0.40.21"], TargetDetail("Chillers", "Chiller 1"))
+        self.assertEqual(r.details["10.0.40.22"], TargetDetail("Chillers", "Chiller 2 # spare"))
+        self.assertEqual(r.details["10.0.40.67"], TargetDetail("RTUs", "RTU-1 BMS controller"))
+        self.assertEqual(r.details["10.0.40.68"], TargetDetail("RTUs", ""))
+        self.assertTrue(r.has_sheets)
+        self.assertEqual(r.duplicates, 1)
+
+    def test_plain_comment_lines_are_not_headings(self):
+        r = parse_targets("# Plant floor\n10.0.0.1 # PLC\n")
+        self.assertEqual(r.details["10.0.0.1"], TargetDetail("", "PLC"))
 
 
 class FileTests(unittest.TestCase):

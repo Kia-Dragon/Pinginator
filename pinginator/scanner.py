@@ -21,10 +21,11 @@ import queue
 import threading
 import time
 from datetime import datetime
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 from .models import PingResult
 from .pinger import RETRIES, RETRY_DELAY_S, check_target
+from .targets import TargetDetail
 
 
 class Scanner(threading.Thread):
@@ -40,9 +41,11 @@ class Scanner(threading.Thread):
         retry_delay: float = RETRY_DELAY_S,
         check_func: Callable = check_target,
         tick: float = 0.25,
+        details: Mapping[str, TargetDetail] | None = None,
     ) -> None:
         super().__init__(name="PinginatorScanner", daemon=True)
         self.targets = list(targets)
+        self.details = dict(details or {})
         self.timeout_ms = int(timeout_ms)
         self.delay_seconds = float(delay_seconds)
         self.loops = max(1, int(loops))
@@ -116,6 +119,8 @@ class Scanner(threading.Thread):
                     response_ms=outcome.response_ms,
                     timestamp=datetime.now(),
                     detail=outcome.detail,
+                    sheet=self.details.get(target, TargetDetail()).sheet,
+                    description=self.details.get(target, TargetDetail()).description,
                 ))
 
                 if self.stopped:

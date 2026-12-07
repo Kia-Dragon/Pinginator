@@ -45,6 +45,16 @@ class ScannerTests(unittest.TestCase):
         # Delay applied between every ping incl. between loops, but not after the last one.
         self.assertEqual(sum(1 for k, _ in msgs if k == "waited"), 5)
 
+    def test_details_copied_to_results(self):
+        from pinginator.targets import TargetDetail
+        q = queue.Queue()
+        s = Scanner(["a", "b"], timeout_ms=100, delay_seconds=0, loops=1, out_queue=q, retry_delay=0,
+                    check_func=fake_check, tick=0.02, details={"a": TargetDetail("RTUs", "RTU-1")})
+        s.start()
+        results = [d["result"] for k, d in drain(q) if k == "result"]
+        self.assertEqual((results[0].sheet, results[0].description), ("RTUs", "RTU-1"))
+        self.assertEqual((results[1].sheet, results[1].description), ("", ""))
+
     def test_delay_is_honored(self):
         s, q = self.make(["a", "b"], delay=0.4)
         t0 = time.monotonic()

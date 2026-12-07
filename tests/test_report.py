@@ -69,6 +69,34 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(len(rows), len(RESULTS) + 1)
         self.assertEqual(rows[0][0], "Loop")
 
+    def test_sheet_and_description_columns(self):
+        from dataclasses import replace
+        from openpyxl import load_workbook
+        tagged = [replace(r, sheet="Chillers", description=f"Device {r.target}") for r in RESULTS]
+        for fmt, ext in (("XLSX", ".xlsx"), ("CSV", ".csv"), ("HTML", ".html"), ("TXT", ".txt")):
+            path = self.dir / f"tagged{ext}"
+            export_report(fmt, path, tagged, INFO)
+            if fmt == "XLSX":
+                wb = load_workbook(path)
+                self.assertEqual([c.value for c in wb["Per Target"][1]][:3], ["Target", "Sheet", "Description"])
+                self.assertEqual([c.value for c in wb["Per Target"][2]][:3], ["good", "Chillers", "Device good"])
+                self.assertEqual([c.value for c in wb["Raw Log"][1]][2:5], ["Target", "Sheet", "Description"])
+                raw_headers = [c.value for c in wb["Raw Log"][1]]
+                self.assertEqual(raw_headers.index("Timestamp"), 10)               # shifted by 2 new columns
+                self.assertIsInstance(wb["Raw Log"].cell(2, 11).value, datetime)
+                self.assertEqual(wb["Raw Log"].cell(2, 11).number_format, "yyyy-mm-dd hh:mm:ss")
+                wb.close()
+            else:
+                text = path.read_text(encoding="utf-8-sig")
+                self.assertIn("Sheet", text, fmt)
+                self.assertIn("Device flaky", text, fmt)
+
+        # Without sheet headings: Description column but no Sheet column.
+        path = self.dir / "plain.csv"
+        export_report("CSV", path, [replace(r, description="x") for r in RESULTS], INFO)
+        header = path.read_text(encoding="utf-8-sig").splitlines()[0]
+        self.assertEqual(header.split(",")[2:4], ["Target", "Description"])
+
     def test_html_and_txt_mention_sections(self):
         for fmt, ext in (("HTML", ".html"), ("TXT", ".txt")):
             path = self.dir / f"r{ext}"

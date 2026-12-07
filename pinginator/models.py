@@ -20,6 +20,8 @@ class PingResult:
     response_ms: float | None
     timestamp: datetime
     detail: str = ""            # Raw line from ping output / error text
+    sheet: str = ""             # Group / workbook sheet the target was listed under
+    description: str = ""       # User's description of the target (text after "#")
 
 
 @dataclass

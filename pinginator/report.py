@@ -39,6 +39,8 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 @dataclass
 class TargetSummary:
     target: str
+    sheet: str = ""
+    description: str = ""
     resolved_ip: str | None = None
     pings: int = 0
     replies: int = 0
@@ -85,7 +87,9 @@ def summarize_targets(results: Sequence[PingResult]) -> list[TargetSummary]:
     for r in results:
         s = summaries.get(r.target)
         if s is None:
-            s = summaries[r.target] = TargetSummary(r.target)
+            s = summaries[r.target] = TargetSummary(r.target, sheet=r.sheet, description=r.description)
+        s.sheet = s.sheet or r.sheet
+        s.description = s.description or r.description
         s.pings += 1
         if r.resolved_ip:
             s.resolved_ip = r.resolved_ip
@@ -146,6 +150,20 @@ def _clean(text: str) -> str:
 
 def _fmt_time(dt: datetime | None) -> str:
     return dt.strftime(TIME_FMT) if dt else ""
+
+
+def _has_sheets(results: Sequence[PingResult]) -> bool:
+    """The Sheet column is only included when the target list used sheet headings."""
+    return any(r.sheet for r in results)
+
+
+def _ident_headers(with_sheet: bool) -> list[str]:
+    return ["Target"] + (["Sheet"] if with_sheet else []) + ["Description"]
+
+
+def _ident_values(item, with_sheet: bool) -> list[str]:
+    """Target / [Sheet] / Description for a PingResult or TargetSummary."""
+    return [item.target] + ([item.sheet] if with_sheet else []) + [_clean(item.description)]
 
 
 def run_info_rows(info: RunInfo, results: Sequence[PingResult]) -> list[tuple[str, str]]:
@@ -252,35 +270,43 @@ def write_xlsx(path: Path, results: Sequence[PingResult], info: RunInfo,
     ws.column_dimensions["B"].width = 44
     ws.column_dimensions["C"].width = 10
 
+    with_sheet = _has_sheets(results)
+
     # Per-target sheet
     ws2 = wb.create_sheet("Per Target")
-    ws2.append(["Target", "Resolved IP", "Result", "Replies", "Pings", "% Replied", "Needed Retry",
-                "Avg ms", "Min ms", "Max ms", "Last Status", "Last Detail", "Last Checked"])
+    headers2 = _ident_headers(with_sheet) + [
+        "Resolved IP", "Result", "Replies", "Pings", "% Replied", "Needed Retry",
+        "Avg ms", "Min ms", "Max ms", "Last Status", "Last Detail", "Last Checked"]
+    pct_col, checked_col = headers2.index("% Replied") + 1, headers2.index("Last Checked") + 1
+    ws2.append(headers2)
     for s in summaries:
-        ws2.append([s.target, s.resolved_ip or "", s.category, s.replies, s.pings, s.reply_pct / 100,
-                    s.needed_retry, _num(s.avg_ms), _num(s.min_ms), _num(s.max_ms),
-                    s.last_status, _clean(s.last_detail), s.last_checked])
+        ws2.append(_ident_values(s, with_sheet) + [
+            s.resolved_ip or "", s.category, s.replies, s.pings, s.reply_pct / 100,
+            s.needed_retry, _num(s.avg_ms), _num(s.min_ms), _num(s.max_ms),
+            s.last_status, _clean(s.last_detail), s.last_checked])
         r = ws2.max_row
         for cell in ws2[r]:
             cell.fill = cat_fill[s.category]
-        ws2.cell(r, 6).number_format = "0%"
-        ws2.cell(r, 13).number_format = "yyyy-mm-dd hh:mm:ss"
-    format_table(ws2, date_col=13)
+        ws2.cell(r, pct_col).number_format = "0%"
+        ws2.cell(r, checked_col).number_format = "yyyy-mm-dd hh:mm:ss"
+    format_table(ws2, date_col=checked_col)
 
     # Raw log sheet
     ws3 = wb.create_sheet("Raw Log")
-    ws3.append(["Loop", "#", "Target", "Resolved IP", "Accessible", "Status", "Attempts",
-                "Response ms", "Timestamp", "Detail"])
+    headers3 = ["Loop", "#"] + _ident_headers(with_sheet) + [
+        "Resolved IP", "Accessible", "Status", "Attempts", "Response ms", "Timestamp", "Detail"]
+    time_col = headers3.index("Timestamp") + 1
+    ws3.append(headers3)
     for res in results:
-        ws3.append([res.loop, res.index, res.target, res.resolved_ip or "",
-                    "Yes" if res.reachable else "No", res.status, res.attempts,
-                    _num(res.response_ms), res.timestamp, _clean(res.detail)])
+        ws3.append([res.loop, res.index] + _ident_values(res, with_sheet) + [
+            res.resolved_ip or "", "Yes" if res.reachable else "No", res.status, res.attempts,
+            _num(res.response_ms), res.timestamp, _clean(res.detail)])
         r = ws3.max_row
         fill = red if not res.reachable else (yellow if res.attempts > 1 else green)
         for cell in ws3[r]:
             cell.fill = fill
-        ws3.cell(r, 9).number_format = "yyyy-mm-dd hh:mm:ss"
-    format_table(ws3, date_col=9)
+        ws3.cell(r, time_col).number_format = "yyyy-mm-dd hh:mm:ss"
+    format_table(ws3, date_col=time_col)
 
     wb.save(path)
 
@@ -290,15 +316,16 @@ def write_xlsx(path: Path, results: Sequence[PingResult], info: RunInfo,
 # --------------------------------------------------------------------------- #
 def write_csv(path: Path, results: Sequence[PingResult], info: RunInfo,
               summaries: Sequence[TargetSummary]) -> None:
+    with_sheet = _has_sheets(results)
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["Loop", "#", "Target", "Resolved IP", "Accessible", "Status", "Attempts",
-                         "Response ms", "Timestamp", "Detail"])
+        writer.writerow(["Loop", "#"] + _ident_headers(with_sheet) + [
+            "Resolved IP", "Accessible", "Status", "Attempts", "Response ms", "Timestamp", "Detail"])
         for r in results:
-            writer.writerow([r.loop, r.index, r.target, r.resolved_ip or "",
-                             "Yes" if r.reachable else "No", r.status, r.attempts,
-                             "" if r.response_ms is None else _num(r.response_ms),
-                             _fmt_time(r.timestamp), _clean(r.detail)])
+            writer.writerow([r.loop, r.index] + _ident_values(r, with_sheet) + [
+                r.resolved_ip or "", "Yes" if r.reachable else "No", r.status, r.attempts,
+                "" if r.response_ms is None else _num(r.response_ms),
+                _fmt_time(r.timestamp), _clean(r.detail)])
 
 
 # --------------------------------------------------------------------------- #
@@ -343,16 +370,22 @@ def write_html(path: Path, results: Sequence[PingResult], info: RunInfo,
     out.append(f"<p class='muted'>{' '.join(e(d) for d in DEFINITIONS)} "
                f"Replies that needed a retry: {totals.needed_retry}.</p>")
 
+    with_sheet = _has_sheets(results)
+    ident_th = "".join(f"<th>{h}</th>" for h in _ident_headers(with_sheet))
+
+    def ident_td(item) -> str:
+        return "".join(f"<td>{e(v)}</td>" for v in _ident_values(item, with_sheet))
+
     for cat in CATEGORY_ORDER:
         members = [s for s in summaries if s.category == cat]
         if not members:
             continue
-        out.append(f"<h2>{e(cat)} ({len(members)})</h2><table><thead><tr>"
-                   "<th>Target</th><th>Resolved IP</th><th>Replies / Pings</th><th>Needed Retry</th>"
+        out.append(f"<h2>{e(cat)} ({len(members)})</h2><table><thead><tr>{ident_th}"
+                   "<th>Resolved IP</th><th>Replies / Pings</th><th>Needed Retry</th>"
                    "<th>Avg ms</th><th>Last Status</th><th>Last Checked</th></tr></thead><tbody>")
         for s in members:
             out.append(
-                f"<tr class='{_CAT_CLASS[cat]}'><td>{e(s.target)}</td><td>{e(s.resolved_ip or '—')}</td>"
+                f"<tr class='{_CAT_CLASS[cat]}'>{ident_td(s)}<td>{e(s.resolved_ip or '—')}</td>"
                 f"<td class='n'>{s.replies} / {s.pings}</td><td class='n'>{s.needed_retry}</td>"
                 f"<td class='n'>{e(fmt_ms(s.avg_ms))}</td><td>{e(s.last_status)}</td>"
                 f"<td>{e(_fmt_time(s.last_checked))}</td></tr>"
@@ -360,13 +393,13 @@ def write_html(path: Path, results: Sequence[PingResult], info: RunInfo,
         out.append("</tbody></table>")
 
     out.append(f"<details><summary>Raw log ({len(results)} results)</summary><table><thead><tr>"
-               "<th>Loop</th><th>#</th><th>Target</th><th>Resolved IP</th><th>Status</th>"
+               f"<th>Loop</th><th>#</th>{ident_th}<th>Resolved IP</th><th>Status</th>"
                "<th>Attempts</th><th>ms</th><th>Timestamp</th><th>Detail</th></tr></thead><tbody>")
     for r in results:
         cls = "bad" if not r.reachable else ("warn" if r.attempts > 1 else "ok")
         out.append(
             f"<tr class='{cls}'><td class='n'>{r.loop}</td><td class='n'>{r.index}</td>"
-            f"<td>{e(r.target)}</td><td>{e(r.resolved_ip or '—')}</td><td>{e(r.status)}</td>"
+            f"{ident_td(r)}<td>{e(r.resolved_ip or '—')}</td><td>{e(r.status)}</td>"
             f"<td class='n'>{r.attempts}</td><td class='n'>{e(fmt_ms(r.response_ms))}</td>"
             f"<td>{e(_fmt_time(r.timestamp))}</td><td>{e(_clean(r.detail))}</td></tr>"
         )
@@ -391,18 +424,30 @@ def write_txt(path: Path, results: Sequence[PingResult], info: RunInfo,
     lines.append(f"{'Needed a retry'.ljust(16)}: {totals.needed_retry}")
     lines += [""] + list(DEFINITIONS)
 
+    with_sheet = _has_sheets(results)
+
+    def short(text: str, limit: int = 40) -> str:
+        text = text or "-"
+        return text if len(text) <= limit else text[: limit - 1] + "…"
+
     for cat in CATEGORY_ORDER:
         members = [s for s in summaries if s.category == cat]
         if not members:
             continue
         lines += ["", f"{cat.upper()} ({len(members)})", "-" * (len(cat) + 4 + len(str(len(members))))]
-        tw = max(len("Target"), *(len(s.target) for s in members))
-        iw = max(len("Resolved IP"), *(len(s.resolved_ip or "-") for s in members))
-        lines.append(f"  {'Target'.ljust(tw)}  {'Resolved IP'.ljust(iw)}  Replies  Avg ms  Last Status")
+        # Columns: Target, [Sheet], Description, Resolved IP (text, left-aligned), then the numbers.
+        headers = _ident_headers(with_sheet) + ["Resolved IP"]
+        rows = []
         for s in members:
+            ident = _ident_values(s, with_sheet)
+            rows.append([v or "-" for v in ident[:-1]] + [short(ident[-1]), s.resolved_ip or "-"])
+        widths = [max(len(h), *(len(row[i]) for row in rows)) for i, h in enumerate(headers)]
+        lines.append("  " + "  ".join(h.ljust(w) for h, w in zip(headers, widths))
+                     + "  Replies  Avg ms  Last Status")
+        for s, row in zip(members, rows):
             lines.append(
-                f"  {s.target.ljust(tw)}  {(s.resolved_ip or '-').ljust(iw)}  "
-                f"{f'{s.replies}/{s.pings}'.rjust(7)}  {fmt_ms(s.avg_ms).replace('—', '-').rjust(6)}  {s.last_status}"
+                "  " + "  ".join(v.ljust(w) for v, w in zip(row, widths))
+                + f"  {f'{s.replies}/{s.pings}'.rjust(7)}  {fmt_ms(s.avg_ms).replace('—', '-').rjust(6)}  {s.last_status}"
             )
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 

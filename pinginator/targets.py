@@ -11,6 +11,8 @@ from pathlib import Path
 
 _LABEL_RE = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$")
 _DIGITS_RE = re.compile(r"^[0-9]+$")
+_HEADING_RE = re.compile(r"^#\s*===\s*(.*?)\s*===\s*$")         # "# === Sheet name ==="
+_CELL_REF_RE = re.compile(r"^[A-Za-z]{1,3}[0-9]{1,7}(?:\s+|$)")  # leading "A9 " in workbook lines
 _HEADER_WORDS = {
     "ip", "ips", "ip address", "ip addresses", "ipaddress", "address", "addresses",
     "host", "hosts", "hostname", "hostnames", "host name", "target", "targets",
@@ -25,11 +27,22 @@ class TargetProblem:
     reason: str
 
 
+@dataclass(frozen=True)
+class TargetDetail:
+    sheet: str = ""          # From the nearest "# === Name ===" heading above the line
+    description: str = ""    # Text after "#" on the target's line
+
+
 @dataclass
 class ParseResult:
     targets: list[str] = field(default_factory=list)
     problems: list[TargetProblem] = field(default_factory=list)
     duplicates: int = 0
+    details: dict[str, TargetDetail] = field(default_factory=dict)   # target -> sheet / description
+
+    @property
+    def has_sheets(self) -> bool:
+        return any(d.sheet for d in self.details.values())
 
 
 def validate_target(entry: str) -> str:
@@ -72,13 +85,28 @@ def validate_target(entry: str) -> str:
 
 
 def parse_targets(text: str) -> ParseResult:
-    """One target per line. ``#`` starts a comment. Duplicates are removed (order kept)."""
+    """One target per line. Text after ``#`` is the target's description.
+
+    A line ``# === Name ===`` starts a group: targets below it get ``sheet = Name``
+    (workbook loads write one heading per sheet). Inside a group, a leading cell
+    reference such as ``A9`` is dropped from the description.
+    Duplicates are removed (order kept; the first description wins).
+    """
     result = ParseResult()
     seen: set[str] = set()
+    sheet = ""
     for line_no, raw in enumerate(text.splitlines(), start=1):
-        entry = raw.split("#", 1)[0].strip()
+        heading = _HEADING_RE.match(raw.strip())
+        if heading:
+            sheet = heading.group(1)
+            continue
+        entry, _, comment = raw.partition("#")
+        entry = entry.strip()
         if not entry:
             continue
+        description = comment.strip()
+        if sheet:
+            description = _CELL_REF_RE.sub("", description, count=1).strip()
         try:
             target = validate_target(entry)
         except ValueError as exc:
@@ -90,6 +118,7 @@ def parse_targets(text: str) -> ParseResult:
             continue
         seen.add(key)
         result.targets.append(target)
+        result.details[target] = TargetDetail(sheet, description)
     return result
 
 

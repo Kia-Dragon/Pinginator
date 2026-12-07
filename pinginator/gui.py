@@ -38,14 +38,16 @@ LOOPS_RANGE = (1, 9999)
 
 # key, heading, width, anchor, stretch
 COLUMNS = (
-    ("num", "#", 55, "e", False),
-    ("loop", "Loop", 55, "e", False),
-    ("target", "Target", 220, "w", True),
-    ("ip", "Resolved IP", 140, "w", False),
-    ("status", "Status", 150, "w", True),
-    ("attempts", "Attempts", 75, "e", False),
+    ("num", "#", 45, "e", False),
+    ("loop", "Loop", 45, "e", False),
+    ("target", "Target", 120, "w", False),
+    ("sheet", "Sheet", 110, "w", False),          # shown only when the list has "# === Sheet ===" headings
+    ("desc", "Description", 260, "w", True),      # takes any extra width
+    ("ip", "Resolved IP", 110, "w", False),
+    ("status", "Status", 110, "w", False),
+    ("attempts", "Attempts", 70, "e", False),
     ("ms", "Time (ms)", 80, "e", False),
-    ("time", "Timestamp", 160, "w", False),
+    ("time", "Timestamp", 150, "w", False),
 )
 NUMERIC_COLUMNS = {"num", "loop", "attempts", "ms"}
 
@@ -140,7 +142,7 @@ class PinginatorApp:
         self.load_btn.pack(side="left")
         self.clear_targets_btn = ttk.Button(tbtns, text="Clear", command=self._clear_targets)
         self.clear_targets_btn.pack(side="left", padx=(6, 0))
-        ttk.Label(tbtns, text="Text after # is ignored", foreground="#666").pack(side="right")
+        ttk.Label(tbtns, text="Text after # is the description", foreground="#666").pack(side="right")
 
         # Settings and controls
         sf = ttk.LabelFrame(top, text="Settings", padding=10)
@@ -187,6 +189,7 @@ class PinginatorApp:
         for key, heading, width, anchor, stretch in COLUMNS:
             self.tree.heading(key, text=heading, command=lambda k=key: self._sort_by(k))
             self.tree.column(key, width=width, minwidth=40, anchor=anchor, stretch=stretch)
+        self._show_sheet_column(False)
         tys = ttk.Scrollbar(rf, orient="vertical", command=self.tree.yview)
         txs = ttk.Scrollbar(rf, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=tys.set, xscrollcommand=txs.set)
@@ -289,7 +292,8 @@ class PinginatorApp:
         )
         self.progress.configure(maximum=len(parsed.targets) * loops, value=0)
         self.scanner = Scanner(parsed.targets, timeout_ms=timeout, delay_seconds=delay,
-                               loops=loops, out_queue=self.queue)
+                               loops=loops, out_queue=self.queue, details=parsed.details)
+        self._show_sheet_column(parsed.has_sheets)
         self._save_settings()
         self._set_state("running")
         dup = f" ({parsed.duplicates} duplicate(s) removed)" if parsed.duplicates else ""
@@ -369,8 +373,8 @@ class PinginatorApp:
         self.row_count += 1
         tag = "fail" if not r.reachable else ("retry" if r.attempts > 1 else "ok")
         item = self.tree.insert("", "end", tags=(tag,), values=(
-            self.row_count, r.loop, r.target, r.resolved_ip or "—", r.status, r.attempts,
-            fmt_ms(r.response_ms), r.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+            self.row_count, r.loop, r.target, r.sheet, r.description, r.resolved_ip or "—", r.status,
+            r.attempts, fmt_ms(r.response_ms), r.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
         ))
         children = self.tree.get_children()
         if len(children) > MAX_TABLE_ROWS:
@@ -378,6 +382,9 @@ class PinginatorApp:
         self.tree.see(item)
         self.progress.configure(value=len(self.results))
         self._update_counts()
+
+    def _show_sheet_column(self, visible: bool) -> None:
+        self.tree.configure(displaycolumns=[c[0] for c in COLUMNS if visible or c[0] != "sheet"])
 
     def _update_counts(self) -> None:
         if not self.target_stats:

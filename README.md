@@ -63,23 +63,23 @@ python -m pinginator
 ## Using Pinginator
 
 ```
-┌─ Pinginator ─────────────────────────────────────────────────────────────┐
-│ Targets: IP addresses or hostnames      │ Settings                       │
-│ ┌──────────────────────────────────────┐│  Delay between pings: [10 ] s  │
-│ │ 192.168.1.10     # PLC 1             ││  Ping timeout:      [1000] ms  │
-│ │ 192.168.1.11     # PLC 2             ││  ☐ Loop continuously           │
-│ │ hmi-01.local                         ││     Max loops:      [ 5  ]     │
-│ └──────────────────────────────────────┘│                                │
-│ [Load File…] [Clear]                    │ [▶ Start] [⏸ Pause] [■ Stop]   │
-├─ Results ────────────────────────────────────────────────────────────────┤
-│ # │ Loop │ Target       │ Resolved IP  │ Status    │ Attempts │ ms │ Time │
-│ 1 │ 1    │ 192.168.1.10 │ 192.168.1.10 │ Reachable │ 1        │ 3  │ …    │
-│ 2 │ 1    │ 192.168.1.11 │ 192.168.1.11 │ Timed Out │ 2        │ —  │ …    │
-├──────────────────────────────────────────────────────────────────────────┤
-│ [████░░░░] Loop 1 / 1 · Target 2 / 3 · Next ping in 7 s                  │
-│ ✔ Accessible: 1   ✖ Not accessible: 1   ~ Intermittent: 0                │
-│      Format: [XLSX ▾] [Export Report…] [Update Workbook Colors…] [Clear] │
-└──────────────────────────────────────────────────────────────────────────┘
+┌─ Pinginator ───────────────────────────────────────────────────────────────────┐
+│ Targets: IP addresses or hostnames            │ Settings                       │
+│ ┌────────────────────────────────────────────┐│  Delay between pings: [ 5  ] s │
+│ │ 192.168.1.10     # Boiler PLC              ││  Ping timeout:      [1000] ms  │
+│ │ 192.168.1.11     # Chiller PLC             ││  ☐ Loop continuously           │
+│ │ hmi-01.local     # Line 3 HMI              ││     Max loops:      [ 5  ]     │
+│ └────────────────────────────────────────────┘│                                │
+│ [Load File…] [Clear]  # text = description    │ [▶ Start] [⏸ Pause] [■ Stop]   │
+├─ Results ──────────────────────────────────────────────────────────────────────┤
+│ # │Loop│ Target       │ Description  │ Resolved IP  │ Status    │Att│ ms│ Time │
+│ 1 │ 1  │ 192.168.1.10 │ Boiler PLC   │ 192.168.1.10 │ Reachable │ 1 │ 3 │ …    │
+│ 2 │ 1  │ 192.168.1.11 │ Chiller PLC  │ 192.168.1.11 │ Timed Out │ 2 │ — │ …    │
+├────────────────────────────────────────────────────────────────────────────────┤
+│ [████░░░░] Loop 1 / 1 · Target 2 / 3 · Next ping in 4 s                        │
+│ ✔ Accessible: 1   ✖ Not accessible: 1   ~ Intermittent: 0                      │
+│            Format: [XLSX ▾] [Export Report…] [Update Workbook Colors…] [Clear] │
+└────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 1. Enter the targets
@@ -93,8 +93,9 @@ Type or paste into the **Targets** box, **one per line**, or click **Load File�
 | `.xlsx` workbook | IP columns from the sheets you pick; see [Excel IP map workbooks](#working-with-excel-ip-map-workbooks) |
 
 Rules:
-- Anything after `#` is a comment, handy for labels: `192.168.1.10  # Boiler PLC`.
-- Blank lines are ignored and **duplicates are removed** automatically.
+- Text after `#` is the target's **description**. It appears in the results table and in reports: `192.168.1.10  # Boiler PLC`.
+- A line on its own such as `# === Boiler Room ===` starts a **group**. Every target below it, up to the next `# === … ===` line, is tagged with that name in a **Sheet** column. Workbook loads add these headings automatically, one per sheet, and you can type your own too. Other lines starting with `#` are just notes and are ignored.
+- Blank lines are ignored and **duplicates are removed** automatically; the first line's description is kept.
 - Entries that can't be pinged, such as `10.0.0.256`, `my host`, ranges like `10.0.0.0/24`, or ports like `10.0.0.1:80`, are listed when you press **Start**. You can fix them, or skip them and continue.
 
 ### 2. Choose the settings
@@ -121,7 +122,7 @@ The status bar shows where you are, for example `Loop 2 / 5 · Target 14 / 40 ·
 | 🟨 Yellow | Replied, but only on the retry: worth keeping an eye on |
 | 🟥 Red | No reply after the retry, or the hostname couldn't be resolved |
 
-Click a column heading to sort the table.
+Columns: **#**, **Loop**, **Target**, **Sheet** (only shown when the list has `# === … ===` groups), **Description**, **Resolved IP**, **Status**, **Attempts**, **Time (ms)** and **Timestamp**. The Description column takes any extra width when you enlarge the window. Drag a column border to resize it, or click a column heading to sort by it.
 
 ### 4. Export a report
 Pick a format (**XLSX** is the default) and click **Export Report…**. You can export mid-scan, after a Stop, or at the end. Reports are saved to the `reports\` folder unless you choose somewhere else. See [Reports](#reports).
@@ -155,6 +156,7 @@ Pinginator understands IP map workbooks laid out like this: one sheet per equipm
    10.0.40.21       # A5 Chiller 1
    10.0.40.22       # A6 Chiller 2
    ```
+   In the results and reports, these show as **Sheet** = `Chillers` and **Description** = `Chiller 1`. The cell reference (`A5`) is only shown in the Targets box.
 
 ### Update the workbook's colors (optional)
 Colors are **never changed automatically**. After a scan:
@@ -240,7 +242,7 @@ The status bar always shows the current position and countdown.
 | **HTML** | Styled page with a summary, separate **Not Accessible**, **Intermittent** and **Accessible** sections, and a collapsible raw log |
 | **TXT** | Plain-text summary followed by the lists |
 
-Every report records when the scan ran, whether it completed or was stopped, the delay(s) used, timeout, retries and loop count.
+Every report lists each target's **Description**, and its **Sheet** when the list used `# === … ===` groups (for example, when it was loaded from a workbook). Every report also records when the scan ran, whether it completed or was stopped, the delay(s) used, timeout, retries and loop count.
 
 The on-screen table shows the most recent 5,000 rows to stay responsive; **reports always include every result.**
 
